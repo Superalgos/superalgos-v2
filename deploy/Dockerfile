@@ -13,7 +13,7 @@ COPY packages/sa-engine/schema /src/packages/sa-engine/schema
 COPY packages/sa-engine/examples /src/packages/sa-engine/examples
 RUN bun run build
 
-FROM golang:1.27-alpine@sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d AS relay
+FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS relay
 WORKDIR /src/relay
 COPY relay/ ./
 RUN CGO_ENABLED=0 go build -o /out/sarelay ./cmd/sarelay
