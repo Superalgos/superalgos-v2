@@ -255,9 +255,14 @@ def build_parser() -> argparse.ArgumentParser:
     plim.add_argument("--clear", action="store_true", help="remove this provider's limits")
     plim.set_defaults(func=cmd_profile.set_limit)
 
-    sub.add_parser(
-        "resume", help="lift today's daily-loss stop: the follower opens positions again (SEP-14.2)"
-    ).set_defaults(func=cmd_follow.resume)
+    res = sub.add_parser(
+        "resume",
+        help="lift today's daily-loss stop and every paused provider, or one provider (SEP-14.2, SEP-14.3)",
+    )
+    res.add_argument(
+        "provider", nargs="?", metavar="PUBKEY", help="lift only this provider's pause"
+    )
+    res.set_defaults(func=cmd_follow.resume)
 
     # follow
     fol = sub.add_parser(

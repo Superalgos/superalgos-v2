@@ -194,6 +194,7 @@ def test_a_failed_cancel_reports_the_unsent_close_and_leaves_the_stop_resting() 
     close = r.by_ref("close")
     assert close and not close[-1].placed
     assert "could not be cancelled" in close[-1].reason and "Unknown order" in close[-1].reason
+    assert close[-1].error  # SEP-14.3
     assert record.order_id is not None and record.order_id in close[-1].reason
     assert record.state == "working" and "cancel failed" in record.detail
     assert sells(r) == [] and r.end_position > 0
@@ -204,6 +205,7 @@ def test_a_failed_cancel_reports_the_triggered_stop_that_could_not_be_sent() -> 
     r = run_rig({3: [send(ENTRY, "entry"), send(STOP, "stop")]}, DROP, pct=10, refuse_cancels=True)
     last = r.by_ref("stop")[-1]
     assert not last.placed and "could not be cancelled" in last.reason
+    assert last.error  # SEP-14.3
     assert sells(r) == []
     assert [x.placed for x in r.results if x.ref == "stop"] == [False]
     assert r.end_working == 1  # only the resting disaster stop: the released stop order was closed locally
@@ -291,6 +293,9 @@ def test_the_summary_placed_count_agrees_with_the_ledger_when_the_exchange_turns
     from_report = sum(1 for x in r.results if x.placed)
     assert from_report == from_ledger == 3
     assert not ledger.get("bad").placed  # type: ignore[union-attr]
+    # SEP-14.3: the exchange turning an order down is an execution error; accepts and fills are not
+    assert any(e.error for e in r.events if e.ref == "bad")
+    assert not any(e.error for e in r.events if e.ref in ("entry", "stop", "close"))
 
 
 def test_the_summary_lists_each_disaster_stop_with_its_venue_id_and_how_it_ended() -> None:

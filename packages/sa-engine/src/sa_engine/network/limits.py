@@ -1,4 +1,5 @@
-"""A follower's risk limits: per-provider spend limits (SEP-14.1) and the daily loss limit (SEP-14.2).
+"""A follower's risk limits: per-provider spend limits (SEP-14.1), the daily loss limit (SEP-14.2) and the pause
+after execution errors (SEP-14.3).
 
 For each followed provider the follower may set:
 
@@ -213,3 +214,98 @@ def resume_daily_loss(path: Path) -> bool:
     resumed = state.model_copy(update={"stopped": None, "rebase": True})
     path.write_text(resumed.model_dump_json(indent=2) + "\n", encoding="utf-8")
     return True
+
+
+# ------------------------------------------------------------------------------------------ SEP-14.3: errors
+PAUSED_FILE = "paused.json"
+DEFAULT_MAX_EXEC_ERRORS = 3
+
+
+class ProviderErrors(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    in_a_row: int = 0  # execution errors since this provider's last fill (or resume)
+    paused: str | None = None  # why its entries stopped, while they are stopped
+
+
+class PausedState(BaseModel):
+    """Per provider: its run of execution errors and whether its entries are paused. Kept so a restart keeps it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    providers: dict[str, ProviderErrors] = {}
+
+
+def check_max_exec_errors(value: int) -> int:
+    if not 0 <= value <= 100:
+        raise ValueError(f"max-exec-errors must be a whole number in [0, 100], got {value}; use 0 to turn it off")
+    return value
+
+
+class ErrorBreaker:
+    """Pauses a provider's entries after ``max_errors`` execution errors in a row (SEP-14.3).
+
+    An execution error is an order the exchange refused, an executor that failed, or an exit that could not be
+    matched to the position it was meant to close. A fill ends the run of errors; only a resume lifts a pause.
+    One signal counts once, however many reports its order produces. Exits of a paused provider still go out.
+    """
+
+    def __init__(self, max_errors: int = DEFAULT_MAX_EXEC_ERRORS, path: Path | None = None) -> None:
+        self.max_errors = check_max_exec_errors(max_errors)
+        self.path = path
+        self.state = PausedState()
+        self._counted: set[str] = set()
+
+    def record(self, provider: str, ref: str, *, error: bool, filled: bool, reason: str) -> None:
+        """Note one execution report for ``provider``'s signal ``ref``."""
+        if not (error or filled):
+            return
+        state = self._load()
+        mine = state.providers.get(provider, ProviderErrors())
+        if filled:
+            mine = mine.model_copy(update={"in_a_row": 0})
+        elif ref not in self._counted:
+            self._counted.add(ref)
+            mine = mine.model_copy(update={"in_a_row": mine.in_a_row + 1})
+            if self.max_errors and mine.paused is None and mine.in_a_row >= self.max_errors:
+                why = (
+                    f"{mine.in_a_row} execution errors in a row, the last: {reason}; "
+                    f"entries resume after `sa resume {provider}`"
+                )
+                mine = mine.model_copy(update={"paused": why})
+        self._save(state.model_copy(update={"providers": {**state.providers, provider: mine}}))
+
+    def refusal(self, provider: str) -> str | None:
+        mine = self._load().providers.get(provider)
+        return None if mine is None else mine.paused
+
+    def status(self) -> dict[str, str]:
+        """The paused providers and why, for the follower's summary."""
+        return {p: e.paused for p, e in self._load().providers.items() if e.paused is not None}
+
+    def _load(self) -> PausedState:
+        if self.path is None or not self.path.exists():
+            return self.state
+        try:
+            return PausedState.model_validate_json(self.path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            raise ValueError(f"{self.path} is damaged ({first}); delete it to clear every pause") from exc
+
+    def _save(self, state: PausedState) -> None:
+        self.state = state
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(state.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+
+def resume_providers(path: Path, provider: str | None = None) -> list[str]:
+    """Lift the pause of ``provider`` (every provider when None) and start its error count again; the lifted ones."""
+    if not path.exists():
+        return []
+    state = PausedState.model_validate_json(path.read_text(encoding="utf-8"))
+    lifted = [p for p, e in state.providers.items() if e.paused is not None and provider in (None, p)]
+    if lifted:
+        fresh = {p: (ProviderErrors() if p in lifted else e) for p, e in state.providers.items()}
+        path.write_text(PausedState(providers=fresh).model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return lifted

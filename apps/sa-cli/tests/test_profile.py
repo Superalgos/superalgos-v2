@@ -30,6 +30,8 @@ def test_the_default_is_ten_percent_and_no_file_is_written(cli: Cli) -> None:
         " past the signal\n"
         "daily-loss-pct 0 (default): off\n"
         "daily-loss-abs 0 (default): off\n"
+        "max-exec-errors 3 (default): a provider's entries pause after 3 execution errors in a row, until"
+        " `sa resume`\n"
         "provider limits: none, each provider may spend all of your equity (set with `sa profile limit`)\n"
     )
     assert not cli.home().profile_path.exists()
@@ -45,6 +47,7 @@ def test_set_writes_plain_json_and_show_reads_it_back(cli: Cli) -> None:
         "max_chase_sigma": 3.0,
         "daily_loss_pct": 0.0,
         "daily_loss_abs": 0.0,
+        "max_exec_errors": 3,
         "providers": {},
     }
     assert "disaster-stop-pct 7.5 (profile)" in cli.ok("profile", "show")
@@ -271,4 +274,25 @@ def test_daily_loss_values_outside_the_range_are_refused(
 ) -> None:
     err = cli.fail("profile", "set", setting, bad)
     assert err.count("\n") == 1 and message in err and "0 to turn it off" in err
+    assert not cli.home().profile_path.exists()
+
+
+# ---------------------------------------------------------------- SEP-14.3: pause after execution errors
+
+
+def test_max_exec_errors_set_show_and_turn_off(cli: Cli) -> None:
+    out = cli.ok("profile", "set", "max-exec-errors", "5")
+    assert (
+        "max-exec-errors 5 (profile): a provider's entries pause after 5 execution errors in a row"
+        in out
+    )
+    assert load_profile(cli.home()).max_exec_errors == 5
+    off = cli.ok("profile", "set", "max-exec-errors", "0")
+    assert "max-exec-errors 0 (profile): off: execution errors never pause a provider" in off
+
+
+@pytest.mark.parametrize("bad", ["-1", "101", "2.5", "nan"])
+def test_max_exec_errors_outside_the_range_or_not_whole_is_refused(cli: Cli, bad: str) -> None:
+    err = cli.fail("profile", "set", "max-exec-errors", bad)
+    assert err.count("\n") == 1 and f"max-exec-errors {bad}: " in err
     assert not cli.home().profile_path.exists()

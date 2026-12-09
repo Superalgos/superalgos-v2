@@ -257,6 +257,7 @@ class ExecutionResult:
     placed: bool
     reason: str = ""  # why it was not placed
     ref: str | None = None  # the caller's id for this intent (a signal event id), if it gave one
+    error: bool = False  # refused by the exchange, or an exit that could not be matched to the position (SEP-14.3)
 
 
 @dataclass(slots=True)
@@ -446,7 +447,7 @@ class FollowerStrategy(ExecutionBase):
                     self._entries.add(tag)
 
         def fail(why: str) -> None:
-            self._record(ExecutionResult(intent, False, why, ref), tag)
+            self._record(ExecutionResult(intent, False, why, ref, error=True), tag)
             self.log.warning(f"intent not executed: {why}")
 
         if intent.side == "sell" and intent.order_type != "stop":  # a stop sells later, when it is released
@@ -487,7 +488,7 @@ class FollowerStrategy(ExecutionBase):
         self._reported.add(tag)
         known = self._stop_intents.get(tag)
         if known is not None:
-            self._record(ExecutionResult(known[0], False, why, known[1]), tag)
+            self._record(ExecutionResult(known[0], False, why, known[1], error=True), tag)
         self.log.warning(f"triggered stop not sent: {why}")
         if not order.is_closed:
             self.cancel_order(order)  # a released order no one will send: close it locally
@@ -628,8 +629,8 @@ class FollowerStrategy(ExecutionBase):
                 f"timeout: the entry order did not fill within {CLOSE_WAIT_TIMEOUT_S:g}s; close dropped",
             )
 
-    def _drop(self, waiting: _WaitingClose, reason: str) -> None:
-        self._record(ExecutionResult(waiting.intent, False, reason, waiting.ref))
+    def _drop(self, waiting: _WaitingClose, reason: str, *, error: bool = True) -> None:
+        self._record(ExecutionResult(waiting.intent, False, reason, waiting.ref, error=error))
         self.log.warning(f"intent not executed: {reason}")
 
     def _drop_parked(self, reason: str) -> None:
@@ -637,7 +638,7 @@ class FollowerStrategy(ExecutionBase):
         for w in parked:
             if w.alert in self.clock.timer_names:
                 self.clock.cancel_timer(w.alert)
-            self._drop(w, reason)
+            self._drop(w, reason, error=False)  # the node stopping is not the exchange failing
 
     def _release_parked(self) -> None:
         """Every entry is over: place the waiting closes against the position they left, or drop them."""
@@ -674,7 +675,7 @@ class FollowerStrategy(ExecutionBase):
             return
         if refused(why) and tag in self._result_at:  # the exchange turned it down after it was handed over
             known = self.results[self._result_at[tag]]
-            self._record(ExecutionResult(known.intent, False, why, known.ref), tag)
+            self._record(ExecutionResult(known.intent, False, why, known.ref, error=True), tag)
         if tag in self._entries:
             self._entries.discard(tag)
             self._entry_end = f"{tag} {why or 'cancelled'}"
