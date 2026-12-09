@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 from nautilus_trader.model.enums import OrderSide, OrderType
 
@@ -328,6 +328,13 @@ def _actions(kind: str, i: int) -> Action:
     ),
     prices=st.lists(st.sampled_from([50_000.0, 48_500.0, 44_000.0, 52_000.0]), min_size=16, max_size=16),
     latency=st.booleans(),
+)
+# Found by Hypothesis: the signalled stop and the disaster stop trigger on the same bar (44,000); the disaster
+# stop fills first and cancels the waiting stop, which must then be dropped, not submitted.
+@example(
+    steps=[(1, "entry"), (2, "entry"), (3, "stop"), (5, "entry")],
+    prices=[50_000.0, 50_000.0, 48_500.0, 50_000.0, 50_000.0, 48_500.0, 44_000.0] + [50_000.0] * 9,
+    latency=True,
 )
 def test_property_at_most_one_disaster_stop_sized_to_the_position_and_no_sell_beside_it(
     steps: list[tuple[int, str]], prices: list[float], latency: bool

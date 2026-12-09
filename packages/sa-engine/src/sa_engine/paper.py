@@ -444,7 +444,16 @@ class FollowerStrategy(ExecutionBase):
         if order.side == OrderSide.BUY:
             submit(order)
             return
-        self._when_book_clear(lambda: submit(order), lambda why: self._drop_released(order, why))
+
+        def send() -> None:
+            # The disaster stop can fill while this stop waits; its fill cancels every reduce-only order,
+            # this one included, and a cancelled order cannot be submitted.
+            if order.is_closed or order.is_pending_cancel:
+                self._drop_released(order, "the stop was cancelled while it waited for the disaster stop")
+            else:
+                submit(order)
+
+        self._when_book_clear(send, lambda why: self._drop_released(order, why))
 
     def _drop_released(self, order: Order, why: str) -> None:
         tag = self._tag_by_id.get(order.client_order_id, str(order.client_order_id))
