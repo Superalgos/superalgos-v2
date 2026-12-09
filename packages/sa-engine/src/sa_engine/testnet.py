@@ -39,6 +39,7 @@ from sa_core.keys import ExchangeCredentials
 
 from sa_engine.intent import OrderIntent, normalize_instrument, to_nautilus_id
 from sa_engine.network.executor import Execution
+from sa_engine.network.limits import Account
 from sa_engine.node import IntentRunner, NodeSession
 from sa_engine.paper import (
     DisasterStop,
@@ -326,3 +327,8 @@ class SpotTestnetFollower(IntentRunner):
     @property
     def results(self) -> list[ExecutionResult]:
         return self.strategy.results
+
+    @property
+    def account_view(self) -> Account | None:
+        """The account as the node last saw it; safe to read from the follower bot's thread (SEP-14.1)."""
+        return self.strategy.account_view

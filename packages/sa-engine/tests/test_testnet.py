@@ -252,6 +252,7 @@ class FakeFollower:
         self.sent: list[tuple[OrderIntent, str]] = []
         self.events: list[Execution] = []
         self.results: list[object] = []
+        self.account_view = None
 
     def submit(self, it: OrderIntent, ref: str) -> None:
         self.sent.append((it, ref))

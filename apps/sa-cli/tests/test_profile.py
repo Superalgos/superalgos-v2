@@ -1,4 +1,4 @@
-"""SEP-14.5, SEP-14.6: the follower profile (<home>/profile.json): defaults, set, 0 = off, refuse the rest."""
+"""SEP-14.1, SEP-14.5, SEP-14.6: the follower profile (<home>/profile.json): defaults, set, 0 = off, refuse the rest."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import sa_engine.paper as paper_module
 from cli_support import Cli
 from sa_cli.cmd_follow import _executor
 from sa_cli.cmd_profile import DEFAULT_DISASTER_STOP_PCT, FollowerProfile, load_profile
+from sa_engine.network.limits import ProviderLimits
 
 SET = ("profile", "set", "disaster-stop-pct")
 
@@ -27,6 +28,7 @@ def test_the_default_is_ten_percent_and_no_file_is_written(cli: Cli) -> None:
         "disaster-stop-pct 10 (default): one stop-limit rests 10% below your average entry\n"
         "max-chase-sigma 3 (default): an entry is refused when the price ran more than 3 standard deviations"
         " past the signal\n"
+        "provider limits: none, each provider may spend all of your equity (set with `sa profile limit`)\n"
     )
     assert not cli.home().profile_path.exists()
     assert load_profile(cli.home()).disaster_stop_pct == DEFAULT_DISASTER_STOP_PCT == 10.0
@@ -36,7 +38,11 @@ def test_set_writes_plain_json_and_show_reads_it_back(cli: Cli) -> None:
     out = cli.ok(*SET, "7.5")
     assert "disaster-stop-pct 7.5 (profile)" in out
     path = cli.home().profile_path
-    assert json.loads(path.read_text()) == {"disaster_stop_pct": 7.5, "max_chase_sigma": 3.0}
+    assert json.loads(path.read_text()) == {
+        "disaster_stop_pct": 7.5,
+        "max_chase_sigma": 3.0,
+        "providers": {},
+    }
     assert "disaster-stop-pct 7.5 (profile)" in cli.ok("profile", "show")
     assert load_profile(cli.home()).disaster_stop_pct == 7.5
 
@@ -171,3 +177,60 @@ def test_property_max_chase_sigma_is_accepted_exactly_in_zero_to_ten(sigma: floa
     else:
         with pytest.raises(ValidationError, match=r"\[0, 10\]"):
             FollowerProfile(max_chase_sigma=sigma)
+
+
+# ---------------------------------------------------------------- SEP-14.1: per-provider spend limits
+
+PROVIDER = "ab" * 32
+LIMIT = ("profile", "limit", PROVIDER)
+
+
+def test_limit_sets_one_provider_and_show_lists_it(cli: Cli) -> None:
+    out = cli.ok(*LIMIT, "--spend-cap", "25", "--min-balance", "100")
+    assert (
+        f"limit {PROVIDER[:12]}..: spend cap 25% of equity, min balance 100, max balance none"
+        in out
+    )
+    assert load_profile(cli.home()).providers[PROVIDER] == ProviderLimits(
+        spend_cap_pct=25, min_balance=100
+    )
+    assert "max balance 5000" in cli.ok(
+        *LIMIT, "--max-balance", "5000"
+    )  # the others keep their value
+    assert load_profile(cli.home()).providers[PROVIDER].spend_cap_pct == 25
+    assert "max balance none" in cli.ok(*LIMIT, "--max-balance", "0")  # 0 removes the maximum
+
+
+def test_limit_clear_removes_the_provider(cli: Cli) -> None:
+    cli.ok(*LIMIT, "--spend-cap", "10")
+    assert "provider limits: none" in cli.ok(*LIMIT, "--clear")
+    assert load_profile(cli.home()).providers == {}
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--spend-cap", "0"), "(0, 100]"),
+        (("--spend-cap", "101"), "(0, 100]"),
+        (("--spend-cap", "nan"), "(0, 100]"),
+        (("--min-balance", "-5"), "0 or more"),
+        (("--max-balance", "-1"), "more than 0"),
+        ((), "name a limit to set"),
+    ],
+)
+def test_limit_refuses_bad_values_in_one_line_and_writes_nothing(
+    cli: Cli, args: tuple[str, ...], message: str
+) -> None:
+    err = cli.fail(*LIMIT, *args)
+    assert err.count("\n") == 1 and message in err
+    assert not cli.home().profile_path.exists()
+
+
+def test_limit_needs_a_real_public_key(cli: Cli) -> None:
+    err = cli.fail("profile", "limit", "abc", "--spend-cap", "10")
+    assert "'abc' must be a 64-character hex public key" in err
+
+
+def test_a_profile_with_a_bad_provider_key_is_refused() -> None:
+    with pytest.raises(ValidationError, match="64-character lowercase hex"):
+        FollowerProfile.model_validate({"providers": {"AB" * 32: {}}})

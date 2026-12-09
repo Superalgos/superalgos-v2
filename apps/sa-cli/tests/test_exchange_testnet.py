@@ -63,6 +63,7 @@ class FakeTestnetFollower:
         self.sent: list[tuple[OrderIntent, str]] = []
         self.pending: list[Execution] = []
         self.results: list[Any] = []
+        self.account_view = None  # the account is unknown until the node runs
         self.thread = ""
         FakeTestnetFollower.instances.append(self)
 

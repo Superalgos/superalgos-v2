@@ -238,6 +238,22 @@ def build_parser() -> argparse.ArgumentParser:
     pset.add_argument("setting", help=f"one of: {', '.join(cmd_profile.SETTINGS)}")
     pset.add_argument("value")
     pset.set_defaults(func=cmd_profile.set_value)
+    plim = prof.add_parser(
+        "limit",
+        help="spend limits for one provider, e.g. `sa profile limit PUBKEY --spend-cap 25 --min-balance 100`",
+    )
+    plim.add_argument("provider", help="the provider's 64-character hex public key")
+    plim.add_argument(
+        "--spend-cap", type=float, help="percent of equity this provider's entries may have open"
+    )
+    plim.add_argument(
+        "--min-balance", type=float, help="quote cash (USDT) an entry must leave; 0 = no minimum"
+    )
+    plim.add_argument(
+        "--max-balance", type=float, help="position value (USDT) an entry may not exceed; 0 = none"
+    )
+    plim.add_argument("--clear", action="store_true", help="remove this provider's limits")
+    plim.set_defaults(func=cmd_profile.set_limit)
 
     # follow
     fol = sub.add_parser(

@@ -248,6 +248,9 @@ class Recorder:
     def snapshot(self, now_ms: int) -> dict[str, Any]:
         return {}
 
+    def account(self, now_ms: int) -> None:
+        return None
+
 
 def bot(tmp: Path, p: Identity, market: Market, executor: Recorder) -> FollowerBot:
     me = Identity()

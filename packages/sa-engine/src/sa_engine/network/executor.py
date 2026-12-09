@@ -20,6 +20,7 @@ from decimal import ROUND_DOWN, Decimal
 from typing import Any, Protocol
 
 from sa_engine.intent import OrderIntent, normalize_instrument
+from sa_engine.network.limits import Account
 from sa_engine.network.replay import PriceFeed
 from sa_engine.sizing import size_intent, uses_capital_basis
 
@@ -54,6 +55,9 @@ class Executor(Protocol):
     async def execute(self, ref: str, intent: OrderIntent, now_ms: int) -> Execution: ...
     async def poll(self, now_ms: int) -> list[Execution]: ...
     def snapshot(self, now_ms: int) -> dict[str, Any]: ...
+    def account(self, now_ms: int) -> Account | None:
+        """Equity, free cash and position value now; None while the account is not known (SEP-14.1)."""
+        ...
 
 
 @dataclass
@@ -90,6 +94,15 @@ class SimulatedPaperExecutor:
     # ------------------------------------------------------------------ account
     def equity(self, now_ms: int) -> float:
         return float(self.cash + self.qty * Decimal(str(self.feed.price_at(now_ms))))
+
+    def account(self, now_ms: int) -> Account:
+        price = Decimal(str(self.feed.price_at(now_ms)))
+        reserved = sum(
+            w.qty * Decimal(str(w.intent.limit_price or w.intent.stop_price))
+            for w in self.working
+            if w.intent.side == "buy"
+        )
+        return Account(self.equity(now_ms), float(self.qty * price), float(reserved))
 
     def snapshot(self, now_ms: int) -> dict[str, Any]:
         return {
@@ -231,6 +244,10 @@ class NautilusPaperExecutor:
     def snapshot(self, now_ms: int) -> dict[str, Any]:
         return {"submitted": self._n, "results": len(self.inner.results)}
 
+    def account(self, now_ms: int) -> Account | None:
+        view: Account | None = self.inner.account_view
+        return view
+
 
 class NautilusTestnetExecutor:
     """Adapter to :class:`sa_engine.testnet.SpotTestnetFollower`: orders go to the Binance spot testnet.
@@ -264,3 +281,7 @@ class NautilusTestnetExecutor:
 
     def snapshot(self, now_ms: int) -> dict[str, Any]:
         return {"submitted": self._n, "results": len(self.inner.results)}
+
+    def account(self, now_ms: int) -> Account | None:
+        view: Account | None = self.inner.account_view
+        return view

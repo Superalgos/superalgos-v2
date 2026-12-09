@@ -85,6 +85,23 @@ def test_a_signal_file_is_verified_and_executed(demo: Cli, spec_file: Path, tmp_
     assert row.source == "file" and row.filled and row.qty == "0.1"
 
 
+def test_follow_applies_the_profile_spend_limits(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    """SEP-14.1 end to end: a provider limited to 20% of equity sends a 50% entry; it is accepted, not placed."""
+    text, provider = provider_signal(demo)
+    demo.ok("profile", "limit", provider, "--spend-cap", "20")
+    file = tmp_path / "signal.json"
+    file.write_text(text)
+    out = demo.ok(
+        "follow", "--signal-file", file, "--provider", provider, "--replay-spec", spec_file,
+        "--ledger", tmp_path / "l.sqlite",
+    )  # fmt: skip
+    assert "seq 1: accepted, not placed: spend limit: spend cap: this provider would have" in out
+    row = Ledger(tmp_path / "l.sqlite").rows()[0]
+    assert row.status == "accepted" and not row.placed and "cap 20% of equity" in row.exec_reason
+
+
 def test_tampered_or_foreign_signal_files_are_rejected_with_exit_1(
     demo: Cli, spec_file: Path, tmp_path: Path
 ) -> None:
