@@ -10,6 +10,7 @@ quotes/bars). Nothing here can reach an order endpoint: no execution client for 
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -349,6 +350,9 @@ class FollowerStrategy(ExecutionBase):
         self._stop_intents: dict[str, tuple[OrderIntent, str | None]] = {}
         self._reported: set[str] = set()  # tags whose end is reported by their own path
         self.account_view: Account | None = None  # read by the follower bot's thread for spend limits (SEP-14.1)
+        # SEP-14.4: None until the kill switch; then whether the disaster stop stays ("keep") or goes ("cancel")
+        self._kill: Literal["keep", "cancel"] | None = None
+        self.kill_settled = threading.Event()  # set once every cancel the kill asked for is over
 
     def exec_algorithms(self) -> list[ExecAlgorithm]:
         return [self._gate]
@@ -413,6 +417,9 @@ class FollowerStrategy(ExecutionBase):
         self.results.append(result)
 
     def _execute_now(self, intent: OrderIntent, ref: str | None) -> None:
+        if self._kill is not None:  # an intent queued before the kill reached this loop
+            self._record(ExecutionResult(intent, False, "the kill switch is on; nothing is sent", ref))
+            return
         if intent.instrument != from_nautilus_id(str(self._iid)):
             self._record(
                 ExecutionResult(
@@ -547,7 +554,7 @@ class FollowerStrategy(ExecutionBase):
 
     def _reconcile_disaster(self) -> None:
         """Make the book match the position: one stop for all of it, none when flat."""
-        if self._disaster_pct <= 0 or self._held:
+        if self._disaster_pct <= 0 or self._held or self._kill == "cancel":
             return
         inst, d = self._instrument, self._disaster
         assert inst is not None
@@ -653,6 +660,12 @@ class FollowerStrategy(ExecutionBase):
 
     # -- order events
     def _filled(self, tag: str, price: float, qty: float, ts: int, done: bool) -> None:
+        try:
+            self._on_fill(tag, done)
+        finally:
+            self._check_kill()
+
+    def _on_fill(self, tag: str, done: bool) -> None:
         self._view_account()
         if self._is_disaster(tag):
             if done and self._disaster is not None and self._disaster.tag == tag:
@@ -669,6 +682,12 @@ class FollowerStrategy(ExecutionBase):
         self._reconcile_disaster()
 
     def _order_ended(self, tag: str, why: str) -> None:
+        try:
+            self._on_end(tag, why)
+        finally:
+            self._check_kill()
+
+    def _on_end(self, tag: str, why: str) -> None:
         if self._is_disaster(tag):
             if self._disaster is not None and self._disaster.tag == tag:
                 self._disaster_gone("rejected" if why else "cancelled", why)
@@ -682,6 +701,41 @@ class FollowerStrategy(ExecutionBase):
         if not self._entries:
             self._release_parked()
         self._reconcile_disaster()
+
+    # -- the kill switch (SEP-14.4)
+    def kill(self, *, cancel_disaster_stop: bool) -> tuple[int, str]:
+        """Cancel every order this follower has working (signalled orders, emulated stops) and drop the sells that
+        wait; the disaster stop too only with ``cancel_disaster_stop``. Must run in the node loop.
+
+        Returns how many cancels were asked for and what became of the disaster stop: kept, cancelled or none.
+        """
+        self._kill = "cancel" if cancel_disaster_stop else "keep"
+        self._drop_parked("the kill switch is on; the close was not sent")
+        held, self._held = self._held, []
+        for h in held:
+            h.fail("the kill switch is on; the sell was not sent")
+        asked = 0
+        for order in self.cache.orders(instrument_id=self._iid, strategy_id=self.id):
+            tag = self._tag_by_id.get(order.client_order_id, "")
+            if not order.is_closed and not order.is_pending_cancel and not self._is_disaster(tag):
+                self.cancel_order(order)
+                asked += 1
+        disaster = "none" if self._disaster is None else "kept"
+        if cancel_disaster_stop and self._disaster is not None:
+            self._cancel_disaster("the kill switch is on", force=True)
+            asked, disaster = asked + 1, "cancelled"
+        self._check_kill()
+        return asked, disaster
+
+    def _check_kill(self) -> None:
+        """After a kill: settled once no order is left working but a disaster stop the kill keeps."""
+        if self._kill is None or self.kill_settled.is_set():
+            return
+        for order in self.cache.orders(instrument_id=self._iid, strategy_id=self.id):
+            kept = self._kill == "keep" and self._is_disaster(self._tag_by_id.get(order.client_order_id, ""))
+            if not order.is_closed and not kept:
+                return
+        self.kill_settled.set()
 
     def _cancel_reduce_only(self) -> None:
         """The position is flat: a protective order left resting would open a position of its own."""

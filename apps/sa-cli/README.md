@@ -15,6 +15,10 @@ sa provider export --state DIR -o BUNDLE [--reveal]
 sa follow --relay URL --provider PUBKEY [--replay-spec FILE]   # or: --signal-file FILE (off-grid)
 sa exchange add binance-testnet            # encrypt your Binance spot testnet API key + secret (prompted, or $SA_BINANCE_TESTNET_API_KEY / _API_SECRET)
 sa follow --executor testnet --instrument BINANCE:BTCUSDT --relay URL --provider PUBKEY   # real orders on YOUR Binance spot testnet account
+sa profile show|set SETTING VALUE           # follower risk settings: disaster stop, chase, daily loss, max-exec-errors
+sa profile limit PUBKEY --spend-cap PCT --min-balance N --max-balance N   # per-provider spend limits (--clear removes)
+sa resume [PUBKEY]                          # lift the daily-loss stop and paused providers, or one provider
+sa kill [--cancel-disaster-stop]            # kill switch: cancel open orders, stop following; stays on until `sa kill --clear`
 sa backtest STRATEGY --start D --end D     sa paper STRATEGY
 sa record BUNDLE [--replay-spec FILE]      # deterministic track record
 sa verify BUNDLE_OR_SIGNAL_FILE            # completeness, anchors, delegation, signature

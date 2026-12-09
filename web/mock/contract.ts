@@ -1,5 +1,6 @@
 import { createAuth } from "./auth";
 import { providers } from "./fixture";
+import { createKill } from "./kill";
 import { route } from "./routes";
 
 /** Example response of every contract endpoint, from the mock: the reference `apps/sa-api` must match key for key. */
@@ -27,6 +28,11 @@ export function contractDump(): Record<string, unknown> {
     null,
   );
   const cookie = verify?.setCookie?.split(";")[0] ?? "";
+  // the kill switch: off, then set by the signed-in wallet, then acted on by a running follower
+  const kill = createKill(() => 1791878400000);
+  const killOff = kill.status();
+  const killSet = kill.post({ cancel_disaster_stop: false }, auth.sessionAddress(cookie)).body;
+  kill.handled("cancelled 2 open order(s) (confirmed); disaster stop: kept", 1791878403000);
   return {
     "GET /api/providers": get("/api/providers"),
     "GET /api/providers/{pubkey}": get(`/api/providers/${first}`),
@@ -63,6 +69,9 @@ export function contractDump(): Record<string, unknown> {
       .body,
     "POST /api/auth/nonce": nonce,
     "POST /api/auth/verify": verify?.body,
+    // a list of states, so the nullable fields carry both their types
+    "GET /api/me/kill": [killOff, kill.status()],
+    "POST /api/me/kill": killSet,
     "POST /api/auth/logout": auth.handle("/api/auth/logout", {}, cookie)?.body,
     "GET /api/governance/proposals": get("/api/governance/proposals"),
     "GET /api/network": get("/api/network"),

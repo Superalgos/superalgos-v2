@@ -8,7 +8,8 @@ uv run python -m sa_api --config api-config.json --web-dist web/dist     # 127.0
 uv run sa demo                                                           # a whole network behind it
 ```
 
-- Binds `127.0.0.1:8787` by default. GET only except `POST /api/strategy/validate` and `POST /api/backtests/run` (see "Strategy designer" below) and `POST /api/auth/nonce|verify|logout` (Sign-In with Ethereum, EIP-4361: the
+- Binds `127.0.0.1:8787` by default. GET only except `POST /api/me/kill` (the follower's kill switch, SEP-14.4: only for a session signed in as
+  the follower; turning it off is `sa kill --clear`), `POST /api/strategy/validate` and `POST /api/backtests/run` (see "Strategy designer" below) and `POST /api/auth/nonce|verify|logout` (Sign-In with Ethereum, EIP-4361: the
   wallet signs a server-built message, the session is the recovered address in an `HttpOnly; SameSite=Strict` cookie, nonces are
   single use and expire in at most 10 minutes; `/api/me` then shows that address's real power and allocation, else the demo
   identity). Every other verb answers 405. Behind a proxy set `siwe_domain` (and `siwe_uri`) in the config. It holds no key, publishes nothing, and reads
@@ -77,7 +78,7 @@ request counts against `market_rate_per_min` (default 120) per client IP: beyond
 
 ## Strategy designer (F4)
 
-The only non-GET routes besides sign-in (`ARCHITECTURE.md`, "Dashboard API", says why they are allowed):
+The only non-GET routes besides sign-in and the kill switch (`ARCHITECTURE.md`, "Dashboard API", says why they are allowed):
 
 - `POST /api/strategy/validate`: body = a strategy document (schema version 2), answer `{ok, errors: [{path, column, message}]}`.
   Pure: it reads and writes nothing, so it works on any bind address. `column` is the 0-based column inside a condition or formula, `null` elsewhere.

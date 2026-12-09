@@ -80,6 +80,7 @@ from sa_core.power import (
 )
 from sa_core.trackrecord import Candle, TrackRecord, TrackRecordError, compute
 from sa_engine.network.fixture import fixture_oracle
+from sa_engine.network.kill import KILL_FILE, KillSwitch
 from sa_engine.network.replay import ReplayError
 from sa_engine.report import BacktestReport
 
@@ -746,10 +747,19 @@ class Service:
         """What this follower received, read only from its own ledger (``me_home``): when, the delay its tier
         schedules, and whether it executed or rejected the signal and why. A wallet session for another address
         has no ledger here and sees nothing."""
+        home, address = self.follower()
+        if session_address is not None and session_address.lower() != address.lower():
+            return []
+        snap = await self.snapshot()
+        rulesets = self._rulesets(snap)
+        return await asyncio.to_thread(self._my_signals, home, rulesets, limit)
+
+    def follower(self) -> tuple[Path, str]:
+        """The follower this API serves (``me_home``) and its SA address."""
         home = self.cfg.me_home
         if home is None:
             raise NotFoundError(
-                "no follower is configured; start sa-api with --me-home DIR (the `sa` home of the follower) to show My signals"
+                "no follower is configured; start sa-api with --me-home DIR (the `sa` home of the follower)"
             )
         home = Path(home)
         try:
@@ -760,11 +770,33 @@ class Service:
             raise NotFoundError(
                 f"{home}/identity.json has no SA address ({exc}); run `sa identity` in that home"
             ) from exc
-        if session_address is not None and session_address.lower() != address.lower():
-            return []
-        snap = await self.snapshot()
-        rulesets = self._rulesets(snap)
-        return await asyncio.to_thread(self._my_signals, home, rulesets, limit)
+        return home, address
+
+    # ------------------------------------------------------------ kill switch (SEP-14.4)
+
+    def _kill_switch(self) -> KillSwitch:
+        return KillSwitch(self.follower()[0] / "follower" / KILL_FILE)
+
+    def kill_status(self) -> m.KillStatus:
+        """The follower's kill switch. A damaged switch file reads as on (the follower treats it so); ``outcome``
+        then says what is wrong with it."""
+        try:
+            state = self._kill_switch().state()
+        except ValueError as exc:
+            return m.KillStatus(on=True, outcome=str(exc))
+        if state is None:
+            return m.KillStatus(on=False)
+        return m.KillStatus(on=True, **state.model_dump())
+
+    def kill(self, cancel_disaster_stop: bool) -> m.KillStatus:
+        """Set the switch from the dashboard. The running follower cancels its orders at its next poll; turning the
+        switch off again is `sa kill --clear` at the follower's machine, never this API."""
+        self._kill_switch().engage(
+            by="dashboard",
+            cancel_disaster_stop=cancel_disaster_stop,
+            now_ms=int(self.clock() * 1000),
+        )
+        return self.kill_status()
 
     # ------------------------------------------------------------ backtests
 

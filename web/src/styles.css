@@ -1274,3 +1274,25 @@ main.wide {
 .v1-flow .react-flow__background {
   display: none;
 }
+/* SEP-14.4 kill switch */
+.btn.danger {
+  border-color: var(--neg);
+  color: var(--neg);
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.killconfirm {
+  border: 1px solid var(--neg);
+  border-radius: 6px;
+  padding: 0.6rem 0.9rem;
+  display: grid;
+  gap: 0.5rem;
+  max-width: 60ch;
+}
+.killconfirm .row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}

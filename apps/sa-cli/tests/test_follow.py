@@ -14,10 +14,12 @@ import pytest
 
 from cli_support import Cli, ThreadedRelay
 from sa_cli import cmd_follow
+from sa_cli.main import main
 from sa_core.models import Signal
 from sa_core.power import DEFAULT_TIERS, ruleset_event, sign_ruleset
 from sa_core.signals import build_signal_event
 from sa_core.trackrecord import Candle
+from sa_engine.network.kill import KILL_FILE, KillState
 from sa_engine.network.ledger import Ledger
 from sa_engine.network.limits import (
     DAILY_LOSS_FILE,
@@ -375,3 +377,74 @@ def test_a_damaged_pause_file_is_one_line_for_follow_and_resume(
         assert (
             err.count("\n") == 1 and "is damaged" in err and "delete it to clear every pause" in err
         )
+
+
+# ---------------------------------------------------------------- SEP-14.4: kill switch
+
+
+def test_kill_stops_the_running_follower_and_it_comes_back_stopped(
+    demo: Cli, spec_file: Path, relay: ThreadedRelay, tmp_path: Path
+) -> None:
+    h = demo.home()
+    device, delegation = h.load_device(), h.load_delegation(h.load_device())
+    relay.inject(
+        ruleset_event(
+            device,
+            sign_ruleset(h.load_sa(), device.pubkey_hex, 3600, tiers=DEFAULT_TIERS),
+            delegation,
+        )
+    )
+    ready = tmp_path / "ready"
+    args = ["follow", "--relay", relay.url, "--provider", device.pubkey_hex, "--replay-spec", spec_file,
+            "--ledger", tmp_path / "l.sqlite", "--reorder-wait", "0"]  # fmt: skip
+    codes: list[int] = []
+    t = threading.Thread(
+        target=lambda: codes.append(
+            main([str(a) for a in [*args, "--ready-file", ready, "--duration", "60"]], home=h)
+        )
+    )
+    t.start()
+    deadline = time.time() + 30
+    while not ready.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    started = time.time()
+    out = demo.ok("kill", "--wait", "30")
+    t.join(30)
+    out += demo.capsys.readouterr().out
+    assert (
+        codes == [0] and time.time() - started < 30
+    )  # stopped by the switch, long before --duration
+    assert "disaster stop: kept resting at the exchange" in out
+    assert "the running follower cancelled 0 open order(s) (confirmed); disaster stop: none" in out
+    assert '"killed": "cancelled 0 open order(s) (confirmed); disaster stop: none"' in out
+    err = demo.fail(*args, "--duration", "1")  # a restart comes back stopped
+    assert "the kill switch is on" in err and "from the cli" in err and "`sa kill --clear`" in err
+    assert demo.ok("kill", "--clear") == "kill switch off: `sa follow` may start again\n"
+    assert "ready: following 1 provider(s)" in demo.ok(*args, "--duration", "1")
+
+
+def test_kill_with_no_follower_running_says_so_and_keeps_the_switch_on(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    out = demo.ok("kill", "--cancel-disaster-stop", "--wait", "0")
+    assert (
+        "disaster stop: cancelled too" in out and "no running follower answered within 0 s" in out
+    )
+    state = KillState.model_validate_json((demo.home().root / "follower" / KILL_FILE).read_text())
+    assert state.cancel_disaster_stop and state.by == "cli" and state.handled_ms is None
+    err = demo.fail("follow", "--signal-file", tmp_path / "x.json", "--replay-spec", spec_file)
+    assert "the kill switch is on" in err
+    assert (
+        demo.ok("kill", "--clear") and demo.ok("kill", "--clear") == "the kill switch was not on\n"
+    )
+
+
+def test_a_damaged_kill_file_keeps_follow_stopped_with_one_line(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    path = demo.home().root / "follower" / KILL_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{")
+    err = demo.fail("follow", "--signal-file", tmp_path / "x.json", "--replay-spec", spec_file)
+    assert err.count("\n") == 1 and "is damaged" in err and "`sa kill --clear`" in err
+    assert demo.ok("kill", "--clear").startswith("kill switch off")

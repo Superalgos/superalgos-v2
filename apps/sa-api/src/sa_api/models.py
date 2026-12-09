@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 
 class _Out(BaseModel):
@@ -200,6 +200,24 @@ class Me(_Out):
     token_power: float
     balances: list[ChainBalance]
     allocations: Allocations
+
+
+class KillStatus(_Out):
+    """The follower's kill switch (``/api/me/kill``, SEP-14.4). Off: every other field is null or false."""
+
+    on: bool
+    at_ms: int | None = None  # when it was set
+    by: str | None = None  # where it was set: "cli" or "dashboard"
+    cancel_disaster_stop: bool = False  # the kill cancels the disaster stop too
+    handled_ms: int | None = None  # when the running follower acted on it; null until then
+    outcome: str | None = None  # what the follower did; for a damaged switch file, what is wrong
+
+
+class KillRequest(BaseModel):
+    """Body of ``POST /api/me/kill``: the user's choice about the disaster stop, stated every time."""
+
+    model_config = ConfigDict(extra="forbid")
+    cancel_disaster_stop: StrictBool
 
 
 class Proposal(_Out):

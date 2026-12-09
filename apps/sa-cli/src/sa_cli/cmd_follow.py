@@ -29,6 +29,7 @@ from sa_engine.network.executor import (
 )
 from sa_engine.network.follower import FollowerBot, FollowerError
 from sa_engine.network.guard import BinanceMarketData, EntryGuard, FeedMarketData, MarketData
+from sa_engine.network.kill import KILL_FILE, KillSwitch
 from sa_engine.network.ledger import Ledger, LedgerRow
 from sa_engine.network.limits import (
     DAILY_LOSS_FILE,
@@ -149,6 +150,59 @@ def _breaker(home: Home, profile: FollowerProfile) -> ErrorBreaker:
     return breaker
 
 
+def _kill_switch(home: Home) -> KillSwitch:
+    """The kill switch (SEP-14.4); `sa follow` refuses to start while it is on."""
+    switch = KillSwitch(home.root / "follower" / KILL_FILE)
+    try:
+        state = switch.state()
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+    if state is not None:
+        when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(state.at_ms / 1000))
+        raise CliError(
+            f"the kill switch is on (set {when} from the {state.by}): nothing is followed;"
+            " turn it off with `sa kill --clear`"
+        )
+    return switch
+
+
+def kill(args: argparse.Namespace, home: Home) -> int:
+    """`sa kill`: cancel the running follower's open orders and stop all following, until `sa kill --clear`."""
+    switch = KillSwitch(home.root / "follower" / KILL_FILE)
+    if args.clear:
+        print(
+            "kill switch off: `sa follow` may start again"
+            if switch.clear()
+            else "the kill switch was not on"
+        )
+        return 0
+    switch.engage(
+        by="cli", cancel_disaster_stop=args.cancel_disaster_stop, now_ms=int(time.time() * 1000)
+    )
+    print(
+        "kill switch on: a running follower cancels its open orders and stops; `sa follow` stays stopped"
+    )
+    print(
+        "disaster stop: cancelled too"
+        if args.cancel_disaster_stop
+        else "disaster stop: kept resting at the exchange, the open position's floor (--cancel-disaster-stop cancels it)"
+    )
+    deadline = time.monotonic() + args.wait
+    while True:
+        state = switch.state()
+        if state is not None and state.handled_ms is not None:
+            print(f"the running follower {state.outcome}")
+            return 0
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    print(
+        f"no running follower answered within {args.wait:g} s; orders an earlier run left at the exchange"
+        " are not cancelled by this switch"
+    )
+    return 0
+
+
 def resume(args: argparse.Namespace, home: Home) -> int:
     """`sa resume [PUBKEY]`: lift the pause of one provider, or of every provider and today's daily-loss stop.
 
@@ -201,6 +255,7 @@ def follow(args: argparse.Namespace, home: Home) -> int:
     device = home.load_device()
     delegation = home.load_delegation(device)
     profile = load_profile(home)
+    switch = _kill_switch(home)
     providers = _providers(args.provider or [])
     if not providers and not args.signal_file:
         raise CliError(
@@ -217,7 +272,7 @@ def follow(args: argparse.Namespace, home: Home) -> int:
     allocation = None if args.signal_file or args.no_allocation else home.last_allocation()
     bot = FollowerBot(
         device=device, delegation=delegation, relay_url=args.relay or "ws://unused", providers=providers, executor=executor,
-        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), daily=_daily_loss(home, profile), breaker=_breaker(home, profile), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
+        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), daily=_daily_loss(home, profile), breaker=_breaker(home, profile), kill=switch, verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
         max_age_s=args.max_age, bar_grace_s=args.bar_grace, reorder_wait_s=args.reorder_wait,
     )  # fmt: skip
     try:

@@ -211,6 +211,12 @@ def check_units(endpoint: str, value: object) -> None:
             assert "Version: 1" in item["message"] and "Issued At: " in item["message"]
         elif endpoint == "POST /api/auth/verify":
             assert re.fullmatch(r"0x[0-9a-fA-F]{40}", item["address"])
+        elif endpoint in ("GET /api/me/kill", "POST /api/me/kill"):
+            assert item["on"] or (item["at_ms"], item["by"], item["outcome"]) == (None, None, None)
+            assert item["at_ms"] is None or item["at_ms"] > EPOCH_MS
+            assert item["handled_ms"] is None or item["handled_ms"] >= item["at_ms"]
+            assert item["by"] in (None, "cli", "dashboard")
+            assert endpoint == "GET /api/me/kill" or (item["on"] and item["by"] == "dashboard")
         elif endpoint == "POST /api/auth/logout":
             assert item == {}
         elif endpoint == "GET /api/network":
@@ -338,6 +344,7 @@ def test_live_responses_have_the_keys_types_and_units_of_the_web_fixture(
             live[f"GET /api/providers/{{pubkey}}/export?format={fmt}"].append(res.text)
         live["GET /api/me"].append(get(c, "/api/me"))
         live["GET /api/me/signals"].append(get(c, "/api/me/signals"))
+        live["GET /api/me/kill"].append(get(c, "/api/me/kill"))  # off
         # the sign-in routes, with a real signature by the (throwaway-style) SA key of the `mid` identity
         key = w.mid.sa
         nonce = c.post("/api/auth/nonce", json={"address": key.address})
@@ -353,6 +360,12 @@ def test_live_responses_have_the_keys_types_and_units_of_the_web_fixture(
         assert verified.status_code == 200, verified.text
         live["POST /api/auth/verify"].append(verified.json())
         live["GET /api/me (signed in)"].append(get(c, "/api/me"))
+        killed = c.post("/api/me/kill", json={"cancel_disaster_stop": False})
+        assert killed.status_code == 200, killed.text
+        live["POST /api/me/kill"].append(killed.json())
+        live["GET /api/me/kill"].append(
+            get(c, "/api/me/kill")
+        )  # on, not yet handled (no follower runs)
         out = c.post("/api/auth/logout")
         assert out.status_code == 200, out.text
         live["POST /api/auth/logout"].append(out.json())

@@ -496,7 +496,7 @@ def test_a_real_engine_error_is_surfaced(local: TestClient) -> None:
 # --------------------------------------------------------------------------- the route table
 
 
-def test_the_only_write_routes_are_auth_validate_and_run(cfg: ApiConfig) -> None:
+def test_the_only_write_routes_are_auth_kill_validate_and_run(cfg: ApiConfig) -> None:
     app = create_app(cfg)
     writes = {
         (m, r.path)  # type: ignore[attr-defined]
@@ -508,6 +508,7 @@ def test_the_only_write_routes_are_auth_validate_and_run(cfg: ApiConfig) -> None
         ("POST", "/api/auth/nonce"),
         ("POST", "/api/auth/verify"),
         ("POST", "/api/auth/logout"),
+        ("POST", "/api/me/kill"),
         ("POST", "/api/strategy/validate"),
         ("POST", "/api/backtests/run"),
     }

@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from sa_core.signals import build_signal_event
 
 from sa_engine.intent import OrderIntent
-from sa_engine.network.executor import Execution, SimulatedPaperExecutor
+from sa_engine.network.executor import Execution, KillReport, SimulatedPaperExecutor
 from sa_engine.network.follower import FollowerBot
 from sa_engine.network.ledger import Ledger, LedgerRow
 from sa_engine.network.limits import Account, ErrorBreaker, PausedState, resume_providers
@@ -151,6 +151,9 @@ class Flaky:
 
     def account(self, now_ms: int) -> Account:
         return self.inner.account(now_ms)
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        return await self.inner.kill(cancel_disaster_stop)
 
 
 class Rig:

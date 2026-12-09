@@ -28,6 +28,10 @@ The UI tolerates their absence (time scale is then inferred from `release[]`, `o
     - CORS is not involved: the dashboard is served by the API on the same origin (`--web-dist`). Docs that say "GET only" need the exception for `/api/auth/*`.
 12. Leaderboard order: providers with no trades sort last in every direction (UI only, no contract change).
 
+## SEP-14.4 kill switch
+
+- `GET /api/me/kill` returns `{on, at_ms, by, cancel_disaster_stop, handled_ms, outcome}` (off: the rest null or false). `POST /api/me/kill` with `{cancel_disaster_stop: boolean}` sets it and returns the same shape; it needs a session signed in as the follower (401 without, 403 for another address). Nothing turns it off from the dashboard: the page says `sa kill --clear`. In `mock/contract.json` the GET is a list of two states (off, and set then handled) so its nullable fields carry both types.
+
 ## 2026-10-13 (security review)
 
 - `record_summary` adds `excluded`, `late_anchor`, `unanchored` (integers). A published signal that is not anchored on time is scored as a miss, not left out; the provider page shows the counts. `anchor_coverage` (and `verification.anchored_pct`) now count on-time anchors only.
