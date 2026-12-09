@@ -15,6 +15,9 @@ Checks, in order, for each signal (relayed or read from a file, SEP-3.29):
 7. anchors are checked when their kind-1040 attestations arrive; a late or invalid anchor is recorded,
    it cannot undo a paper order already placed.
 
+8. an entry (open, adjust-buy) passes the entry guard (SEP-14.6, SEP-14.7). A refused entry is still accepted, so the
+   chain moves on, but it never reaches the executor. Exits are never checked (SEP-14.8).
+
 A rejected signal is never executed. Everything, accepted or not, is in the ledger with its receive time.
 """
 
@@ -61,8 +64,10 @@ from sa_core.signals import (
 from websockets.exceptions import WebSocketException
 
 from sa_engine.intent import OrderIntent
-from sa_engine.network.executor import Executor
+from sa_engine.network.executor import Execution, Executor
+from sa_engine.network.guard import EntryGuard
 from sa_engine.network.ledger import Ledger, LedgerRow
+from sa_engine.sizing import uses_capital_basis
 
 log = logging.getLogger("sa.follower")
 
@@ -95,6 +100,7 @@ class FollowerBot:
         providers: Sequence[str],
         executor: Executor,
         ledger: Ledger,
+        guard: EntryGuard | None,
         verifiers: Mapping[str, Anchor] | None = None,
         rules: Mapping[str, ProviderRuleSet] | None = None,
         allocation: PowerAllocation | None = None,
@@ -116,6 +122,7 @@ class FollowerBot:
         self.device, self.delegation, self.relay_url = device, delegation, relay_url
         self.providers = list(dict.fromkeys(providers))
         self.executor, self.ledger = executor, ledger
+        self.guard = guard  # None only where there is no market at all (tests); `sa follow` always has one (SEP-14.7)
         self.verifiers: Mapping[str, Anchor] = verifiers or {}
         self.rules: dict[str, ProviderRuleSet] = dict(rules or {})
         self.allocation, self.clock = allocation, clock
@@ -513,7 +520,17 @@ class FollowerBot:
             reason=verdict[1], strategy_id=signal.strategy_id, seq=signal.seq, ref=ref, prev=signal.prev,
             created_ms=signal.created_ms, signal_json=signal.model_dump_json(),
         )  # fmt: skip
-        self.ledger.set_execution(await self.executor.execute(ev.id, intent, int(self.clock() * 1000)))
+        now_ms = int(self.clock() * 1000)
+        refusal = (
+            await self.guard.refusal(signal, now_ms)
+            if self.guard is not None and uses_capital_basis(intent)  # exits are never checked (SEP-14.8)
+            else None
+        )
+        self.ledger.set_execution(
+            Execution(ev.id, False, reason=f"entry guard: {refusal}", ts_ms=now_ms)  # never queued (SEP-14.7)
+            if refusal is not None
+            else await self.executor.execute(ev.id, intent, now_ms)
+        )
         self._anchor_check(ref)
         row = self.ledger.get(ev.id)
         assert row is not None

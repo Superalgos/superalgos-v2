@@ -1,4 +1,4 @@
-"""SEP-14.5: the follower profile (<home>/profile.json): default 10, set, 0 = off, refuse the rest."""
+"""SEP-14.5, SEP-14.6: the follower profile (<home>/profile.json): defaults, set, 0 = off, refuse the rest."""
 
 from __future__ import annotations
 
@@ -23,8 +23,10 @@ SET = ("profile", "set", "disaster-stop-pct")
 
 def test_the_default_is_ten_percent_and_no_file_is_written(cli: Cli) -> None:
     out = cli.ok("profile", "show")
-    assert (
-        out == "disaster-stop-pct 10 (default): one stop-limit rests 10% below your average entry\n"
+    assert out == (
+        "disaster-stop-pct 10 (default): one stop-limit rests 10% below your average entry\n"
+        "max-chase-sigma 3 (default): an entry is refused when the price ran more than 3 standard deviations"
+        " past the signal\n"
     )
     assert not cli.home().profile_path.exists()
     assert load_profile(cli.home()).disaster_stop_pct == DEFAULT_DISASTER_STOP_PCT == 10.0
@@ -34,7 +36,7 @@ def test_set_writes_plain_json_and_show_reads_it_back(cli: Cli) -> None:
     out = cli.ok(*SET, "7.5")
     assert "disaster-stop-pct 7.5 (profile)" in out
     path = cli.home().profile_path
-    assert json.loads(path.read_text()) == {"disaster_stop_pct": 7.5}
+    assert json.loads(path.read_text()) == {"disaster_stop_pct": 7.5, "max_chase_sigma": 3.0}
     assert "disaster-stop-pct 7.5 (profile)" in cli.ok("profile", "show")
     assert load_profile(cli.home()).disaster_stop_pct == 7.5
 
@@ -138,3 +140,34 @@ def test_follow_gives_the_paper_follower_the_profile_percent(
 def test_the_profile_file_lives_in_the_home_and_holds_no_secret(cli: Cli, tmp_path: Path) -> None:
     cli.ok(*SET, "3")
     assert cli.home().profile_path == tmp_path / "home" / "profile.json"
+
+
+# ---------------------------------------------------------------- SEP-14.6: max-chase-sigma
+
+CHASE = ("profile", "set", "max-chase-sigma")
+
+
+def test_max_chase_sigma_defaults_to_three_sets_and_turns_off_with_zero(cli: Cli) -> None:
+    assert load_profile(cli.home()).max_chase_sigma == 3.0
+    assert "max-chase-sigma 2.5 (profile)" in cli.ok(*CHASE, "2.5")
+    assert load_profile(cli.home()).max_chase_sigma == 2.5
+    assert "the spike check stays on" in cli.ok(*CHASE, "0")
+    assert load_profile(cli.home()).max_chase_sigma == 0
+
+
+@pytest.mark.parametrize("bad", ["-0.1", "10.01", "nan", "inf"])
+def test_max_chase_sigma_outside_zero_to_ten_is_refused_and_nothing_is_written(
+    cli: Cli, bad: str
+) -> None:
+    err = cli.fail(*CHASE, bad)
+    assert err.count("\n") == 1 and f"max-chase-sigma {bad}:" in err and "[0, 10]" in err
+    assert not cli.home().profile_path.exists()
+
+
+@given(sigma=st.floats(allow_nan=True, allow_infinity=True))
+def test_property_max_chase_sigma_is_accepted_exactly_in_zero_to_ten(sigma: float) -> None:
+    if not math.isnan(sigma) and 0 <= sigma <= 10:
+        assert FollowerProfile(max_chase_sigma=sigma).max_chase_sigma == sigma
+    else:
+        with pytest.raises(ValidationError, match=r"\[0, 10\]"):
+            FollowerProfile(max_chase_sigma=sigma)

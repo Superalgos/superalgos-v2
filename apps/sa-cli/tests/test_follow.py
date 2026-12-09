@@ -22,16 +22,22 @@ from sa_engine.network.replay import ReplaySpec
 
 
 def candles(spec: ReplaySpec) -> list[Candle]:
-    t0 = int(time.time() * 1000) - 60_000
+    """A flat series from a day ago (enough hourly bars for the entry guard, SEP-14.6) to ten minutes ahead, one
+    candle a second over the last minutes so the signal bar is closed in the data as soon as the signal arrives."""
+    now = int(time.time() * 1000)
+    times = [
+        *range(now - 86_400_000, now - 120_000, 60_000),
+        *range(now - 120_000, now + 600_000, 1000),
+    ]
     return [
         Candle(
-            open_time_ms=t0 + i * 1000,
+            open_time_ms=t,
             open=Decimal(50_000),
             high=Decimal(50_100),
             low=Decimal(49_900),
             close=Decimal(50_000),
         )
-        for i in range(600)
+        for t in times
     ]
 
 
@@ -58,7 +64,8 @@ def provider_signal(demo: Cli, seq: int = 1, prev: str | None = None, **kw: Any)
         "size_fraction": 0.5, "order_type": "market", "timeframe": 3600, "created_ms": int(time.time() * 1000),
     }  # fmt: skip
     merged = {**base, **kw}
-    merged.setdefault("bar_open_ms", merged["created_ms"] - merged["timeframe"] * 1000)
+    # The bar closed 5 s before the signal, as a real one does; the replay feed has a candle after it by then.
+    merged.setdefault("bar_open_ms", merged["created_ms"] - merged["timeframe"] * 1000 - 5000)
     ev = build_signal_event(device, Signal.model_validate(merged), delegation)
     return ev.model_dump_json(), device.pubkey_hex
 

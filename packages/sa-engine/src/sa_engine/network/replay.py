@@ -167,6 +167,10 @@ class PriceFeed:
         """Open of the candle that is current at ``wall_ms`` (first candle before the replay starts)."""
         return float(self._c[self._index(wall_ms)].open)
 
+    def candles_between(self, from_ms: int, to_ms: int) -> list[Candle]:
+        """The candles that opened in [from_ms, to_ms]: none from the future of ``to_ms``."""
+        return self._c[bisect.bisect_left(self._t, from_ms) : bisect.bisect_right(self._t, to_ms)]
+
     def range_between(self, from_ms: int, to_ms: int) -> tuple[float, float]:
         """(low, high) over the candles current between the two instants."""
         lo, hi = self._index(from_ms), self._index(max(from_ms, to_ms))

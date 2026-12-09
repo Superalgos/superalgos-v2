@@ -28,6 +28,7 @@ from sa_engine.network.executor import (
     SimulatedPaperExecutor,
 )
 from sa_engine.network.follower import FollowerBot, FollowerError
+from sa_engine.network.guard import BinanceMarketData, EntryGuard, FeedMarketData, MarketData
 from sa_engine.network.ledger import Ledger, LedgerRow
 from sa_engine.network.replay import PriceFeed, ReplayError, ReplaySpec, load_replay_candles
 
@@ -137,9 +138,15 @@ def follow(args: argparse.Namespace, home: Home) -> int:
         ledger.close()
         raise
     allocation = None if args.signal_file or args.no_allocation else home.last_allocation()
+    # A replayed account checks entries against the replay's own prices; a live one against Binance's public data.
+    market: MarketData = (
+        FeedMarketData(executor.instrument, executor.feed)
+        if isinstance(executor, SimulatedPaperExecutor)
+        else BinanceMarketData()
+    )
     bot = FollowerBot(
         device=device, delegation=delegation, relay_url=args.relay or "ws://unused", providers=providers, executor=executor,
-        ledger=ledger, verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
+        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
         max_age_s=args.max_age, bar_grace_s=args.bar_grace, reorder_wait_s=args.reorder_wait,
     )  # fmt: skip
     try:

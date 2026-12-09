@@ -1,4 +1,4 @@
-"""``sa profile show`` / ``sa profile set``: the follower's own settings (SEP-14.5).
+"""``sa profile show`` / ``sa profile set``: the follower's own settings (SEP-14.5, SEP-14.6).
 
 The profile is ``<home>/profile.json``: plain JSON, a closed schema, no secrets. A missing file means the defaults.
 """
@@ -10,10 +10,14 @@ import argparse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from sa_cli.home import CliError, Home
-from sa_engine.protection import DISASTER_STOP_MAX_PCT, check_disaster_stop_pct
+from sa_engine.network.guard import DEFAULT_MAX_CHASE_SIGMA, check_max_chase_sigma
+from sa_engine.protection import check_disaster_stop_pct
 
 DEFAULT_DISASTER_STOP_PCT = 10.0
-SETTINGS = {"disaster-stop-pct": "disaster_stop_pct"}  # CLI name -> profile field
+SETTINGS = {
+    "disaster-stop-pct": "disaster_stop_pct",
+    "max-chase-sigma": "max_chase_sigma",
+}  # CLI name -> profile field
 
 
 class FollowerProfile(BaseModel):
@@ -26,10 +30,20 @@ class FollowerProfile(BaseModel):
         description="percent below the average entry where one stop-limit rests at the exchange; 0 = off",
     )
 
+    max_chase_sigma: float = Field(
+        default=DEFAULT_MAX_CHASE_SIGMA,
+        description="refuse an entry when the price has run this many standard deviations past the signal; 0 = off",
+    )
+
     @field_validator("disaster_stop_pct")
     @classmethod
     def _in_range(cls, value: float) -> float:
         return check_disaster_stop_pct(value)
+
+    @field_validator("max_chase_sigma")
+    @classmethod
+    def _chase_in_range(cls, value: float) -> float:
+        return check_max_chase_sigma(value)
 
 
 def load_profile(home: Home) -> FollowerProfile:
@@ -66,7 +80,16 @@ def _describe(profile: FollowerProfile, home: Home) -> list[str]:
         if pct == 0
         else f"one stop-limit rests {pct:g}% below your average entry"
     )
-    return [f"disaster-stop-pct {pct:g} ({source}): {meaning}"]
+    sigma = profile.max_chase_sigma
+    chase = (
+        "off: an entry is not checked for a price that ran past the signal (the spike check stays on)"
+        if sigma == 0
+        else f"an entry is refused when the price ran more than {sigma:g} standard deviations past the signal"
+    )
+    return [
+        f"disaster-stop-pct {pct:g} ({source}): {meaning}",
+        f"max-chase-sigma {sigma:g} ({source}): {chase}",
+    ]
 
 
 def show(args: argparse.Namespace, home: Home) -> int:
@@ -83,7 +106,7 @@ def set_value(args: argparse.Namespace, home: Home) -> int:
         number = float(args.value)
     except ValueError:
         raise CliError(
-            f"{args.setting} {args.value!r} is not a number; use a percent in (0, {DISASTER_STOP_MAX_PCT:g}], or 0 to turn it off"
+            f"{args.setting} {args.value!r} is not a number; use a number such as 10, or 0 to turn it off"
         ) from None
     try:
         profile = load_profile(home).model_copy(update={field: number})
