@@ -188,6 +188,7 @@ def test_a_close_with_no_entry_in_flight_still_says_nothing_to_close(bars_catalo
     s = run({3: [send(STOP, "stop")]}, bars_catalog)
     (event,) = s.by_ref("stop")
     assert not event.placed and "nothing to close" in event.reason
+    assert not event.error  # sizing found nothing to sell: not an execution error (SEP-14.3)
 
 
 def test_the_close_waits_even_when_the_entry_is_a_resting_limit_until_the_timeout(
@@ -196,6 +197,7 @@ def test_the_close_waits_even_when_the_entry_is_a_resting_limit_until_the_timeou
     s = run({3: [send(RESTING_ENTRY, "entry"), send(STOP, "stop")]}, bars_catalog, timeout_s=20)
     (dropped,) = [e for e in s.by_ref("stop") if not e.placed]
     assert "timeout" in dropped.reason and "20s" in dropped.reason
+    assert dropped.error  # the close never met its position (SEP-14.3)
 
 
 # --------------------------------------------------------------------------- the entry ends without a fill
@@ -206,6 +208,7 @@ def test_a_rejected_entry_drops_the_waiting_stop_with_the_reason(bars_catalog: P
     (dropped,) = s.by_ref("stop")
     assert not dropped.placed
     assert "entry order ended without a fill" in dropped.reason and "rejected" in dropped.reason
+    assert dropped.error and any(e.error for e in s.by_ref("entry"))  # both count (SEP-14.3)
     assert s.end_stops == []
     assert [r.placed for r in s.results if r.ref == "stop"] == [False]
 
@@ -238,6 +241,7 @@ def test_a_close_still_waiting_when_the_node_stops_is_reported_dropped(bars_cata
     s = run({BARS: [send(RESTING_ENTRY, "entry"), send(STOP, "stop")]}, bars_catalog)
     (dropped,) = s.by_ref("stop")
     assert not dropped.placed and "node stopped" in dropped.reason
+    assert not dropped.error  # stopping the node is not the exchange failing (SEP-14.3)
 
 
 # --------------------------------------------------------------------------- anti-orphan

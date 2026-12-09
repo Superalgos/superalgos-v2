@@ -20,6 +20,7 @@ Checks, in order, for each signal (relayed or read from a file, SEP-3.29):
 9. no entry opens while the day's loss has reached the daily loss limit (SEP-14.2), and an entry fits its
    provider's spend cap and the minimum and maximum balance (SEP-14.1); one that does not is refused the same
    way, and the ledger names the limit.
+10. no entry opens for a provider paused after execution errors in a row (SEP-14.3) until `sa resume`.
 
 A rejected signal is never executed. Everything, accepted or not, is in the ledger with its receive time.
 """
@@ -70,7 +71,7 @@ from sa_engine.intent import OrderIntent
 from sa_engine.network.executor import Execution, Executor
 from sa_engine.network.guard import EntryGuard
 from sa_engine.network.ledger import Ledger, LedgerRow
-from sa_engine.network.limits import Account, DailyLoss, SpendBook
+from sa_engine.network.limits import Account, DailyLoss, ErrorBreaker, SpendBook
 from sa_engine.sizing import uses_capital_basis
 
 log = logging.getLogger("sa.follower")
@@ -107,6 +108,7 @@ class FollowerBot:
         guard: EntryGuard | None,
         spend: SpendBook | None = None,
         daily: DailyLoss | None = None,
+        breaker: ErrorBreaker | None = None,
         verifiers: Mapping[str, Anchor] | None = None,
         rules: Mapping[str, ProviderRuleSet] | None = None,
         allocation: PowerAllocation | None = None,
@@ -131,6 +133,7 @@ class FollowerBot:
         self.guard = guard  # None only where there is no market at all (tests); `sa follow` always has one (SEP-14.7)
         self.spend = spend or SpendBook({})  # no limits unless the follower set some (SEP-14.1)
         self.daily = daily or DailyLoss()  # off unless the follower set a limit (SEP-14.2)
+        self.breaker = breaker or ErrorBreaker()  # in memory unless `sa follow` gives it a file (SEP-14.3)
         self.verifiers: Mapping[str, Anchor] = verifiers or {}
         self.rules: dict[str, ProviderRuleSet] = dict(rules or {})
         self.allocation, self.clock = allocation, clock
@@ -217,6 +220,9 @@ class FollowerBot:
             await asyncio.sleep(self.poll_s)
             for ex in await self.executor.poll(int(self.clock() * 1000)):
                 self.ledger.set_execution(ex)
+                row = self.ledger.get(ex.ref)
+                if row is not None:
+                    self._count(row.provider, ex)
 
     async def _publish_allocation(self, relay: RelayClient) -> None:
         alloc = self.allocation
@@ -534,10 +540,15 @@ class FollowerBot:
         if refusal is not None:
             self.ledger.set_execution(Execution(ev.id, False, reason=refusal, ts_ms=now_ms))  # never queued (SEP-14.7)
         else:
-            execution = await self.executor.execute(ev.id, intent, now_ms)
+            try:
+                execution = await self.executor.execute(ev.id, intent, now_ms)
+            except Exception as exc:  # counted as an error, never retried (SEP-14.3)
+                log.exception("executor failed on %s", ev.id[:12])
+                execution = Execution(ev.id, False, reason=f"executor error: {exc}", ts_ms=now_ms, error=True)
             if execution.placed or execution.queued:
                 self.spend.placed(provider, intent, account)
             self.ledger.set_execution(execution)
+            self._count(provider, execution)
         self._anchor_check(ref)
         row = self.ledger.get(ev.id)
         assert row is not None
@@ -549,6 +560,9 @@ class FollowerBot:
         """Why an entry may not be placed; None for an exit, which is never checked (SEP-14.8)."""
         if not uses_capital_basis(intent):
             return None
+        why = self.breaker.refusal(provider)
+        if why is not None:
+            return f"paused: {why}"
         if self.guard is not None:
             why = await self.guard.refusal(signal, now_ms)
             if why is not None:
@@ -558,6 +572,9 @@ class FollowerBot:
             return f"daily loss limit: {why}"
         why = self.spend.refusal(provider, intent, account)
         return None if why is None else f"spend limit: {why}"
+
+    def _count(self, provider: str, ex: Execution) -> None:
+        self.breaker.record(provider, ex.ref, error=ex.error, filled=ex.filled, reason=ex.reason)
 
     def _chain(self, provider: str, signal: Signal, ref: str) -> tuple[str, str]:
         head = self.ledger.head(provider, signal.strategy_id)
@@ -617,4 +634,5 @@ class FollowerBot:
             "anchored_ok": sum(r.anchor_status == "ok" for r in rows),
             "account": self.executor.snapshot(int(self.clock() * 1000)),
             "daily_loss": self.daily.status() if self.daily.active else None,
+            "paused": self.breaker.status(),
         }

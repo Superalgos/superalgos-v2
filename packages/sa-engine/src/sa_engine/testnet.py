@@ -169,7 +169,7 @@ class SpotTestnetStrategy(FollowerStrategy):
     def _record(self, result: ExecutionResult, tag: str | None = None) -> None:
         super()._record(result, tag)
         if not result.placed and result.ref is not None:
-            self._events.append(Execution(result.ref, False, reason=result.reason))
+            self._events.append(Execution(result.ref, False, reason=result.reason, error=result.error))
 
     def _accepted(self, tag: str, venue_id: str, ts_ms: int) -> None:
         super()._accepted(tag, venue_id, ts_ms)

@@ -1,4 +1,4 @@
-"""``sa profile show`` / ``set`` / ``limit``: the follower's own settings (SEP-14.1, SEP-14.5, SEP-14.6).
+"""``sa profile show`` / ``set`` / ``limit``: the follower's own settings (SEP-14.1 to SEP-14.3, SEP-14.5, SEP-14.6).
 
 The profile is ``<home>/profile.json``: plain JSON, a closed schema, no secrets. A missing file means the defaults.
 """
@@ -12,7 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from sa_cli.home import CliError, Home
 from sa_engine.network.guard import DEFAULT_MAX_CHASE_SIGMA, check_max_chase_sigma
-from sa_engine.network.limits import ProviderLimits, check_daily_loss_abs, check_daily_loss_pct
+from sa_engine.network.limits import (
+    DEFAULT_MAX_EXEC_ERRORS,
+    ProviderLimits,
+    check_daily_loss_abs,
+    check_daily_loss_pct,
+    check_max_exec_errors,
+)
 from sa_engine.protection import check_disaster_stop_pct
 
 DEFAULT_DISASTER_STOP_PCT = 10.0
@@ -21,6 +27,7 @@ SETTINGS = {
     "max-chase-sigma": "max_chase_sigma",
     "daily-loss-pct": "daily_loss_pct",
     "daily-loss-abs": "daily_loss_abs",
+    "max-exec-errors": "max_exec_errors",
 }  # CLI name -> profile field
 _PUBKEY = re.compile(r"^[0-9a-f]{64}$")
 
@@ -50,6 +57,11 @@ class FollowerProfile(BaseModel):
         description="stop entries for the UTC day after equity falls this much (USDT); 0 = off",
     )
 
+    max_exec_errors: int = Field(
+        default=DEFAULT_MAX_EXEC_ERRORS,
+        description="pause a provider's entries after this many execution errors in a row; 0 = off",
+    )
+
     providers: dict[str, ProviderLimits] = Field(
         default_factory=dict,
         description="spend limits per followed provider, by public key (SEP-14.1)",
@@ -74,6 +86,11 @@ class FollowerProfile(BaseModel):
     @classmethod
     def _daily_abs(cls, value: float) -> float:
         return check_daily_loss_abs(value)
+
+    @field_validator("max_exec_errors")
+    @classmethod
+    def _exec_errors(cls, value: int) -> int:
+        return check_max_exec_errors(value)
 
     @field_validator("disaster_stop_pct")
     @classmethod
@@ -131,6 +148,7 @@ def _describe(profile: FollowerProfile, home: Home) -> list[str]:
         f"max-chase-sigma {sigma:g} ({source}): {chase}",
         f"daily-loss-pct {profile.daily_loss_pct:g} ({source}): {_daily_text(profile.daily_loss_pct, '%')}",
         f"daily-loss-abs {profile.daily_loss_abs:g} ({source}): {_daily_text(profile.daily_loss_abs, ' USDT')}",
+        f"max-exec-errors {profile.max_exec_errors} ({source}): {_errors_text(profile.max_exec_errors)}",
     ]
     if not profile.providers:
         return [
@@ -146,6 +164,12 @@ def _daily_text(value: float, unit: str) -> str:
     if value == 0:
         return "off"
     return f"no new entries for the rest of the UTC day once equity is {value:g}{unit} below the day's start"
+
+
+def _errors_text(value: int) -> str:
+    if value == 0:
+        return "off: execution errors never pause a provider"
+    return f"a provider's entries pause after {value} execution errors in a row, until `sa resume`"
 
 
 def _limits_text(lim: ProviderLimits) -> str:
@@ -170,10 +194,8 @@ def set_value(args: argparse.Namespace, home: Home) -> int:
             f"{args.setting} {args.value!r} is not a number; use a number such as 10, or 0 to turn it off"
         ) from None
     try:
-        profile = load_profile(home).model_copy(update={field: number})
-        profile = FollowerProfile.model_validate(
-            profile.model_dump()
-        )  # validate what is about to be written
+        # validate what is about to be written
+        profile = FollowerProfile.model_validate({**load_profile(home).model_dump(), field: number})
     except ValidationError as exc:
         raise CliError(f"{args.setting} {args.value}: {_first_line(exc)}") from None
     save_profile(home, profile)

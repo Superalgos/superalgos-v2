@@ -47,6 +47,7 @@ class Execution:
     ref_price: float | None = None
     venue_order_id: str | None = None  # the exchange's id for the order (testnet executor only)
     queued: bool = False  # handed to the node, not at the exchange yet: a later event decides
+    error: bool = False  # the exchange refused it, the executor failed, or an exit had nothing it matched (SEP-14.3)
 
 
 class Executor(Protocol):

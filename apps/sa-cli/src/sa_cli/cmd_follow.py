@@ -30,7 +30,15 @@ from sa_engine.network.executor import (
 from sa_engine.network.follower import FollowerBot, FollowerError
 from sa_engine.network.guard import BinanceMarketData, EntryGuard, FeedMarketData, MarketData
 from sa_engine.network.ledger import Ledger, LedgerRow
-from sa_engine.network.limits import DAILY_LOSS_FILE, DailyLoss, SpendBook, resume_daily_loss
+from sa_engine.network.limits import (
+    DAILY_LOSS_FILE,
+    PAUSED_FILE,
+    DailyLoss,
+    ErrorBreaker,
+    SpendBook,
+    resume_daily_loss,
+    resume_providers,
+)
 from sa_engine.network.replay import (
     PriceFeed,
     ReplayError,
@@ -131,20 +139,45 @@ def _daily_loss(home: Home, profile: FollowerProfile) -> DailyLoss:
     return daily
 
 
-def resume(args: argparse.Namespace, home: Home) -> int:
-    """`sa resume`: lift today's daily-loss stop; a running follower opens positions again at its next entry."""
-    path = home.root / "follower" / DAILY_LOSS_FILE
+def _breaker(home: Home, profile: FollowerProfile) -> ErrorBreaker:
+    """The pause after execution errors, with its state in the home so a restart keeps it (SEP-14.3)."""
+    breaker = ErrorBreaker(profile.max_exec_errors, home.root / "follower" / PAUSED_FILE)
     try:
-        lifted = resume_daily_loss(path)
+        breaker.status()  # a damaged state file stops here, before any signal
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+    return breaker
+
+
+def resume(args: argparse.Namespace, home: Home) -> int:
+    """`sa resume [PUBKEY]`: lift the pause of one provider, or of every provider and today's daily-loss stop.
+
+    A running follower opens positions again at its next entry.
+    """
+    provider = args.provider.lower() if args.provider else None
+    lines: list[str] = []
+    if provider is None:
+        path = home.root / "follower" / DAILY_LOSS_FILE
+        try:
+            if resume_daily_loss(path):
+                lines.append("resumed: the day's loss is counted again from now")
+        except ValueError as exc:
+            raise CliError(
+                f"{path} is damaged ({_first_line(exc)}); delete it to start the day's count again"
+            ) from None
+    paused = home.root / "follower" / PAUSED_FILE
+    try:
+        lifted = resume_providers(paused, provider)
     except ValueError as exc:
         raise CliError(
-            f"{path} is damaged ({_first_line(exc)}); delete it to start the day's count again"
+            f"{paused} is damaged ({_first_line(exc)}); delete it to clear every pause"
         ) from None
-    print(
-        "resumed: the day's loss is counted again from now"
-        if lifted
-        else "nothing to resume: entries are not stopped"
-    )
+    lines += [
+        f"resumed provider {p[:12]}..: its execution errors are counted again from zero"
+        for p in lifted
+    ]
+    for line in lines or ["nothing to resume: entries are not stopped"]:
+        print(line)
     return 0
 
 
@@ -184,7 +217,7 @@ def follow(args: argparse.Namespace, home: Home) -> int:
     allocation = None if args.signal_file or args.no_allocation else home.last_allocation()
     bot = FollowerBot(
         device=device, delegation=delegation, relay_url=args.relay or "ws://unused", providers=providers, executor=executor,
-        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), daily=_daily_loss(home, profile), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
+        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), daily=_daily_loss(home, profile), breaker=_breaker(home, profile), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
         max_age_s=args.max_age, bar_grace_s=args.bar_grace, reorder_wait_s=args.reorder_wait,
     )  # fmt: skip
     try:

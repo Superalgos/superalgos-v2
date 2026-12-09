@@ -19,7 +19,13 @@ from sa_core.power import DEFAULT_TIERS, ruleset_event, sign_ruleset
 from sa_core.signals import build_signal_event
 from sa_core.trackrecord import Candle
 from sa_engine.network.ledger import Ledger
-from sa_engine.network.limits import DAILY_LOSS_FILE, DailyLossState
+from sa_engine.network.limits import (
+    DAILY_LOSS_FILE,
+    PAUSED_FILE,
+    DailyLossState,
+    PausedState,
+    ProviderErrors,
+)
 from sa_engine.network.replay import ReplaySpec
 
 
@@ -311,3 +317,61 @@ def test_a_damaged_daily_loss_file_is_one_line_for_follow_and_resume(
         demo.fail("follow", "--signal-file", tmp_path / "x.json", "--replay-spec", spec_file),
     ):
         assert err.count("\n") == 1 and "is damaged" in err and "delete it" in err
+
+
+# ---------------------------------------------------------------- SEP-14.3: pause after execution errors
+
+
+def _paused(demo: Cli, provider: str) -> Path:
+    path = demo.home().root / "follower" / PAUSED_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    why = f"3 execution errors in a row, the last: rejected; entries resume after `sa resume {provider}`"
+    path.write_text(
+        PausedState(providers={provider: ProviderErrors(in_a_row=3, paused=why)}).model_dump_json()
+    )
+    return path
+
+
+def test_follow_opens_nothing_for_a_paused_provider_until_resume_names_it(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    text, provider = provider_signal(demo)
+    path = _paused(demo, provider)
+    file = tmp_path / "signal.json"
+    file.write_text(text)
+    args = ("follow", "--signal-file", file, "--provider", provider, "--replay-spec", spec_file)
+    out = demo.ok(*args, "--ledger", tmp_path / "a.sqlite")
+    assert "seq 1: accepted, not placed: paused: 3 execution errors in a row" in out
+    assert (
+        demo.ok("resume", "cd" * 32) == "nothing to resume: entries are not stopped\n"
+    )  # another provider
+    assert demo.ok("resume", provider.upper()) == (
+        f"resumed provider {provider[:12]}..: its execution errors are counted again from zero\n"
+    )
+    assert PausedState.model_validate_json(path.read_text()).providers[provider] == ProviderErrors()
+    assert "seq 1: accepted, 0.1 @" in demo.ok(*args, "--ledger", tmp_path / "b.sqlite")
+
+
+def test_resume_without_a_provider_lifts_the_day_and_every_pause(demo: Cli) -> None:
+    demo.ok("profile", "set", "daily-loss-pct", "5")
+    _stopped_today(demo)
+    _paused(demo, "ab" * 32)
+    assert demo.ok("resume").splitlines() == [
+        "resumed: the day's loss is counted again from now",
+        "resumed provider abababababab..: its execution errors are counted again from zero",
+    ]
+
+
+def test_a_damaged_pause_file_is_one_line_for_follow_and_resume(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    path = demo.home().root / "follower" / PAUSED_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[1, 2")
+    for err in (
+        demo.fail("resume"),
+        demo.fail("follow", "--signal-file", tmp_path / "x.json", "--replay-spec", spec_file),
+    ):
+        assert (
+            err.count("\n") == 1 and "is damaged" in err and "delete it to clear every pause" in err
+        )
