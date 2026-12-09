@@ -22,13 +22,9 @@ from sa_engine.network.replay import ReplaySpec
 
 
 def candles(spec: ReplaySpec) -> list[Candle]:
-    """A flat series from a day ago (enough hourly bars for the entry guard, SEP-14.6) to ten minutes ahead, one
-    candle a second over the last minutes so the signal bar is closed in the data as soon as the signal arrives."""
-    now = int(time.time() * 1000)
-    times = [
-        *range(now - 86_400_000, now - 120_000, 60_000),
-        *range(now - 120_000, now + 600_000, 1000),
-    ]
+    """Flat 1m candles on the market clock, from a day before the replay starts (the entry guard's bars, SEP-14.6)
+    to ten minutes into it. The spec runs at speed 1 from now, so now is the replay's start."""
+    start = spec.clock.hist0_ms
     return [
         Candle(
             open_time_ms=t,
@@ -37,7 +33,7 @@ def candles(spec: ReplaySpec) -> list[Candle]:
             low=Decimal(49_900),
             close=Decimal(50_000),
         )
-        for t in times
+        for t in range(start - 86_400_000, start + 600_000, 60_000)
     ]
 
 
@@ -51,7 +47,7 @@ def spec_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         speed=1,
         wall0_ms=int(time.time() * 1000),
     ).save(path)
-    monkeypatch.setattr(cmd_follow, "load_replay_candles", lambda spec, **kw: candles(spec))
+    monkeypatch.setattr(cmd_follow, "load_replay_history", lambda spec, **kw: candles(spec))
     return path
 
 
@@ -64,8 +60,7 @@ def provider_signal(demo: Cli, seq: int = 1, prev: str | None = None, **kw: Any)
         "size_fraction": 0.5, "order_type": "market", "timeframe": 3600, "created_ms": int(time.time() * 1000),
     }  # fmt: skip
     merged = {**base, **kw}
-    # The bar closed 5 s before the signal, as a real one does; the replay feed has a candle after it by then.
-    merged.setdefault("bar_open_ms", merged["created_ms"] - merged["timeframe"] * 1000 - 5000)
+    merged.setdefault("bar_open_ms", merged["created_ms"] - merged["timeframe"] * 1000)
     ev = build_signal_event(device, Signal.model_validate(merged), delegation)
     return ev.model_dump_json(), device.pubkey_hex
 

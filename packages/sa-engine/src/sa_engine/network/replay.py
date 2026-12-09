@@ -250,11 +250,22 @@ def fetch_rest_candles(
     return out
 
 
+def load_replay_history(
+    spec: ReplaySpec, *, data_dir: Path | None = None, tolerance_s: int = 60, lead_days: int = 0
+) -> list[Candle]:
+    """The replay's candles on the market clock: ``lead_days`` before the window (the follower's entry guard needs
+    past bars, SEP-14.6) and the tail late-anchored fills need, each only when the archive has it."""
+    start, end = date.fromisoformat(spec.start), date.fromisoformat(spec.end)
+    tail = end + timedelta(days=spec.tail_days(tolerance_s))
+    widest_first = list(dict.fromkeys([(start - timedelta(days=lead_days), tail), (start, tail), (start, end)]))
+    for first, last in widest_first[:-1]:
+        try:
+            return load_candles(spec.symbol, first, last, data_dir=data_dir)
+        except (ReplayError, DataError):
+            continue  # the archive does not reach that far: try a narrower span
+    return load_candles(spec.symbol, start, end, data_dir=data_dir)
+
+
 def load_replay_candles(spec: ReplaySpec, *, data_dir: Path | None = None, tolerance_s: int = 60) -> list[Candle]:
     """The replay's candles on the wall-clock axis, with the tail late-anchored fills need (when the archive has it)."""
-    start, end = date.fromisoformat(spec.start), date.fromisoformat(spec.end)
-    try:
-        raw = load_candles(spec.symbol, start, end + timedelta(days=spec.tail_days(tolerance_s)), data_dir=data_dir)
-    except (ReplayError, DataError):
-        raw = load_candles(spec.symbol, start, end, data_dir=data_dir)
-    return wall_candles(raw, spec.clock)
+    return wall_candles(load_replay_history(spec, data_dir=data_dir, tolerance_s=tolerance_s), spec.clock)

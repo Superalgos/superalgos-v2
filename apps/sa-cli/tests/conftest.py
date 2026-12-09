@@ -16,6 +16,9 @@ from sa_core.trackrecord import Candle
 class CalmMarket:
     """Binance's public data, offline: a flat 1m series up to now (the entry guard lets every entry through)."""
 
+    def market_ms(self, wall_ms: int) -> int:
+        return wall_ms
+
     async def candles(self, instrument: str, start_ms: int, now_ms: int) -> list[Candle]:
         # Counted back from now, so a bar that closed at any instant before now is closed in the data.
         px = Decimal(50_000)

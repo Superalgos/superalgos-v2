@@ -33,7 +33,7 @@ from sa_engine.network.guard import (
     entry_refusal,
 )
 from sa_engine.network.ledger import Ledger
-from sa_engine.network.replay import PriceFeed
+from sa_engine.network.replay import PriceFeed, ReplayClock
 from tests.net_helpers import Identity
 
 NOW = 1_800_000_000.0
@@ -222,6 +222,9 @@ class Market:
     data: list[Candle]
     price: float | None
 
+    def market_ms(self, wall_ms: int) -> int:
+        return wall_ms
+
     async def candles(self, instrument: str, start_ms: int, now_ms: int) -> list[Candle]:
         return [c for c in self.data if start_ms <= c.open_time_ms <= now_ms]
 
@@ -329,7 +332,7 @@ def test_property_with_the_veto_true_at_every_step_only_entries_are_refused(
 # ------------------------------------------------------------------------------------------ market data sources
 async def test_the_replay_feed_gives_candles_up_to_now_and_the_current_open() -> None:
     feed = PriceFeed([_candle(t, float(t)) for t in (1_000, 2_000, 3_000)])
-    m = FeedMarketData("BINANCE:BTCUSDT", feed)
+    m = FeedMarketData("BINANCE:BTCUSDT", feed, ReplayClock(hist0_ms=0, wall0_ms=0, speed=1))
     assert [c.open_time_ms for c in await m.candles("BINANCE:BTCUSDT", 1_500, 2_500)] == [2_000]
     assert await m.last_price("BINANCE:BTCUSDT", 2_500) == 2_000.0
     assert await m.candles("BINANCE:ETHUSDT", 0, 9_000) == [] and await m.last_price("BINANCE:ETHUSDT", 0) is None
@@ -351,3 +354,29 @@ async def test_binance_public_data_is_read_and_an_outage_becomes_missing_data() 
     down = BinanceMarketData(httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))), "https://x")
     assert await down.last_price("BINANCE:BTCUSDT", 0) is None
     assert await down.candles("BINANCE:BTCUSDT", 0, 60_000) == []
+
+
+# ------------------------------------------------------------------------------------------ a fast replay
+SPEED = 7200.0  # a market hour is half a second of wall time
+CLOCK = ReplayClock(hist0_ms=BAR - 30 * TF, wall0_ms=1_900_000_000_000, speed=SPEED)
+
+
+def replayed_signal(returns_last: float) -> tuple[Signal, int, FeedMarketData]:
+    """A signal as a replaying provider makes it: its bar close mapped onto the wall clock, the timeframe unscaled."""
+    market_candles = candles([*CALM, returns_last])
+    close_wall = CLOCK.to_wall(BAR + TF)
+    s = sig(1, None, created_ms=close_wall, bar_open_ms=close_wall - TF)
+    return s, close_wall + 40, FeedMarketData("BINANCE:BTCUSDT", PriceFeed(market_candles), CLOCK)
+
+
+async def test_a_fast_replay_is_judged_on_the_market_clock() -> None:
+    """At 7,200x, 21 market hours last 10 s of wall time: grouping wall candles into wall hours finds no bars."""
+    calm, now, market = replayed_signal(0.0)
+    assert await EntryGuard(market).refusal(calm, now) is None
+    spike, now, market = replayed_signal(0.06)
+    assert ((await EntryGuard(market).refusal(spike, now)) or "").startswith("spike:")
+
+
+async def test_market_ms_maps_a_replayed_close_back_to_its_minute() -> None:
+    market = FeedMarketData("BINANCE:BTCUSDT", PriceFeed([_candle(BAR, 1.0)]), CLOCK)
+    assert all(market.market_ms(CLOCK.to_wall(BAR + k * 60_000)) == BAR + k * 60_000 for k in range(-90, 90))

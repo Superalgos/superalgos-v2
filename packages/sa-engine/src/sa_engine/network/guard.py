@@ -27,7 +27,7 @@ import httpx
 from sa_core.models import Signal
 from sa_core.trackrecord import Candle
 
-from sa_engine.network.replay import PriceFeed, ReplayError, fetch_rest_candles
+from sa_engine.network.replay import MINUTE_MS, PriceFeed, ReplayClock, ReplayError, fetch_rest_candles
 
 VOL_WINDOW = 20
 SPIKE_SIGMA = 4.0
@@ -142,18 +142,26 @@ def entry_refusal(
 
 # --------------------------------------------------------------------------------------------- market data
 class MarketData(Protocol):
-    """Public candles and the last trade price for one instrument; empty or None when they cannot be had."""
+    """Public candles and the last trade price for one instrument; empty or None when they cannot be had.
+    Its times are on the market's clock; `market_ms` maps the follower's clock onto it."""
 
+    def market_ms(self, wall_ms: int) -> int: ...
     async def candles(self, instrument: str, start_ms: int, now_ms: int) -> list[Candle]: ...
     async def last_price(self, instrument: str, now_ms: int) -> float | None: ...
 
 
 @dataclass(frozen=True)
 class FeedMarketData:
-    """A replay's price feed (simulated follower): candles up to now, the current candle's open as last price."""
+    """A replay's own 1m candles, on the market clock (simulated follower): candles up to now, the current
+    candle's open as the last price. A replay runs `speed` times faster than its market, so a signal's bar is found
+    by mapping its close back through the replay clock, to the nearest minute (the clock rounds to the millisecond)."""
 
     instrument: str
-    feed: PriceFeed
+    feed: PriceFeed  # market-clock candles
+    clock: ReplayClock
+
+    def market_ms(self, wall_ms: int) -> int:
+        return round(self.clock.to_hist(wall_ms) / MINUTE_MS) * MINUTE_MS
 
     async def candles(self, instrument: str, start_ms: int, now_ms: int) -> list[Candle]:
         return self.feed.candles_between(start_ms, now_ms) if instrument == self.instrument else []
@@ -169,6 +177,9 @@ class BinanceMarketData:
         # A short timeout: the bot waits for this before the next signal, a close included (SEP-14.8).
         self.client = client or httpx.Client(timeout=5.0)
         self.base_url = base_url
+
+    def market_ms(self, wall_ms: int) -> int:
+        return wall_ms  # live: the market runs on the same clock as the follower
 
     async def candles(self, instrument: str, start_ms: int, now_ms: int) -> list[Candle]:
         symbol = instrument.partition(":")[2]
@@ -207,16 +218,18 @@ class EntryGuard:
             raise ValueError(f"vol_window {self.vol_window} is too small; a standard deviation needs at least 2 bars")
 
     async def refusal(self, signal: Signal, now_ms: int) -> str | None:
-        start = signal.bar_open_ms - (self.vol_window + 1) * signal.timeframe * 1000
-        candles = await self.market.candles(signal.instrument, start, now_ms)
-        last = await self.market.last_price(signal.instrument, now_ms) if self.max_chase_sigma > 0 else None
+        tf = signal.timeframe * 1000
+        bar_open = self.market.market_ms(signal.bar_open_ms + tf) - tf  # the signal bar, by its close
+        now = self.market.market_ms(now_ms)
+        candles = await self.market.candles(signal.instrument, bar_open - (self.vol_window + 1) * tf, now)
+        last = await self.market.last_price(signal.instrument, now) if self.max_chase_sigma > 0 else None
         return entry_refusal(
             side=signal.side,
-            bar_open_ms=signal.bar_open_ms,
+            bar_open_ms=bar_open,
             timeframe_s=signal.timeframe,
             candles=candles,
             last_price=last,
-            now_ms=now_ms,
+            now_ms=now,
             max_chase_sigma=self.max_chase_sigma,
             vol_window=self.vol_window,
         )

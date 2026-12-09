@@ -30,7 +30,16 @@ from sa_engine.network.executor import (
 from sa_engine.network.follower import FollowerBot, FollowerError
 from sa_engine.network.guard import BinanceMarketData, EntryGuard, FeedMarketData, MarketData
 from sa_engine.network.ledger import Ledger, LedgerRow
-from sa_engine.network.replay import PriceFeed, ReplayError, ReplaySpec, load_replay_candles
+from sa_engine.network.replay import (
+    PriceFeed,
+    ReplayError,
+    ReplaySpec,
+    load_replay_history,
+    wall_candles,
+)
+
+# History loaded before a replay's window: the entry guard's 21 bars for timeframes up to 2 h (SEP-14.6).
+GUARD_LEAD_DAYS = 2
 
 
 class NodeRunner(Protocol):
@@ -59,8 +68,9 @@ def _scrub(text: str, secrets: list[str]) -> str:
 
 def _executor(
     args: argparse.Namespace, home: Home, profile: FollowerProfile
-) -> tuple[Executor, NodeRunner | None, list[str]]:
-    """(executor, the Nautilus runner behind it if any, secret strings to keep out of error messages)."""
+) -> tuple[Executor, NodeRunner | None, list[str], MarketData]:
+    """(executor, the Nautilus runner behind it if any, secret strings to keep out of error messages, and where the
+    entry guard reads the market: the replay's own candles, or Binance's public data for a live account)."""
     kind = args.executor or ("sim" if args.replay_spec else "nautilus")
     disaster_stop_pct = (
         profile.disaster_stop_pct
@@ -72,10 +82,12 @@ def _executor(
             )
         try:
             spec = ReplaySpec.load(Path(args.replay_spec))
-            candles = load_replay_candles(spec, data_dir=args.data_dir)
+            history = load_replay_history(spec, data_dir=args.data_dir, lead_days=GUARD_LEAD_DAYS)
         except ReplayError as exc:
             raise CliError(str(exc)) from exc
-        return SimulatedPaperExecutor(spec.instrument, args.capital, PriceFeed(candles)), None, []
+        feed = PriceFeed(wall_candles(history, spec.clock))
+        market = FeedMarketData(spec.instrument, PriceFeed(history), spec.clock)
+        return SimulatedPaperExecutor(spec.instrument, args.capital, feed), None, [], market
     if kind == "testnet":
         from sa_engine.testnet import SpotTestnetFollower  # noqa: PLC0415 - Nautilus loads only for live trading
 
@@ -95,13 +107,13 @@ def _executor(
             )
         except ValueError as exc:
             raise CliError(_scrub(str(exc), secrets)) from None
-        return NautilusTestnetExecutor(follower), follower, secrets
+        return NautilusTestnetExecutor(follower), follower, secrets, BinanceMarketData()
     from sa_engine.paper import FollowerExecutor  # noqa: PLC0415 - Nautilus loads only for live paper trading
 
     inner = FollowerExecutor(
         args.instrument, args.capital, disaster_stop_pct=disaster_stop_pct, log_level="WARNING"
     )
-    return NautilusPaperExecutor(inner), inner, []
+    return NautilusPaperExecutor(inner), inner, [], BinanceMarketData()
 
 
 def _report_key(args: argparse.Namespace) -> str:
@@ -133,17 +145,11 @@ def follow(args: argparse.Namespace, home: Home) -> int:
         raise CliError("--relay URL is required to follow providers")
     ledger = Ledger(Path(args.ledger) if args.ledger else home.root / "follower" / "ledger.sqlite")
     try:
-        executor, nautilus, secrets = _executor(args, home, profile)
+        executor, nautilus, secrets, market = _executor(args, home, profile)
     except BaseException:
         ledger.close()
         raise
     allocation = None if args.signal_file or args.no_allocation else home.last_allocation()
-    # A replayed account checks entries against the replay's own prices; a live one against Binance's public data.
-    market: MarketData = (
-        FeedMarketData(executor.instrument, executor.feed)
-        if isinstance(executor, SimulatedPaperExecutor)
-        else BinanceMarketData()
-    )
     bot = FollowerBot(
         device=device, delegation=delegation, relay_url=args.relay or "ws://unused", providers=providers, executor=executor,
         ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
