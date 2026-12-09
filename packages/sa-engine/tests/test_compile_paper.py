@@ -376,3 +376,23 @@ def test_quote_tick_updates_reference_price(fixture_catalog: ParquetDataCatalog)
     )
     f.on_quote_tick(tick)
     assert f.quotes_seen == 1 and f._last_price == 101.0
+
+
+def test_follower_publishes_its_account_for_spend_limits(fixture_catalog: ParquetDataCatalog) -> None:
+    """SEP-14.1: the bot reads equity, free cash and position value from another thread, as one value."""
+    f = run_follower({5: intent(size_fraction=0.2)}, fixture_catalog)
+    view = f.account_view
+    assert view is not None
+    (buy,) = f.fills
+    assert view.position_value == pytest.approx(buy.qty * f._last_price)  # marked at the last price, not the fill
+    assert view.cash == pytest.approx(10_000 - buy.qty * buy.price - buy.commission, abs=0.01)
+    assert view.equity == pytest.approx(view.cash + view.position_value, abs=0.01)
+
+
+def test_a_resting_buy_is_reserved_in_the_published_account(fixture_catalog: ParquetDataCatalog) -> None:
+    """SEP-14.1: a limit buy far below the market rests; its cost is promised, so it is not spendable cash."""
+    f = run_follower({3: intent(order_type="limit", limit_price=1.0, size_fraction=0.2)}, fixture_catalog)
+    view = f.account_view
+    assert view is not None and f.fills == []
+    assert view.reserved == pytest.approx(0.2 * 10_000, rel=0.01)
+    assert view.cash == pytest.approx(10_000 - view.reserved, rel=0.01)

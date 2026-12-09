@@ -45,7 +45,7 @@ SEPs change by pull request, in the same pull request as the code they describe.
 | [11](sep-0011.md) | Mobile steering app | Draft | 0/4 |
 | [12](sep-0012.md) | Guided install and setup (B2C) | Accepted | 5/23 |
 | [13](sep-0013.md) | Indicators (data mining, v1 parity) | Draft | 0/6 |
-| [14](sep-0014.md) | Follower risk controls | Accepted | 4/8 |
+| [14](sep-0014.md) | Follower risk controls | Accepted | 5/8 |
 | [15](sep-0015.md) | Explain and notify | Draft | 0/4 |
 | [16](sep-0016.md) | Documentation | Draft | 0/6 |
 | [17](sep-0017.md) | Discovery (relays and providers) | Draft | 0/6 |

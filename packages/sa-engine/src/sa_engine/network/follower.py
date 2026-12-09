@@ -17,6 +17,8 @@ Checks, in order, for each signal (relayed or read from a file, SEP-3.29):
 
 8. an entry (open, adjust-buy) passes the entry guard (SEP-14.6, SEP-14.7). A refused entry is still accepted, so the
    chain moves on, but it never reaches the executor. Exits are never checked (SEP-14.8).
+9. an entry fits its provider's spend cap and the minimum and maximum balance (SEP-14.1); one that does not is
+   refused the same way, and the ledger names the limit.
 
 A rejected signal is never executed. Everything, accepted or not, is in the ledger with its receive time.
 """
@@ -67,6 +69,7 @@ from sa_engine.intent import OrderIntent
 from sa_engine.network.executor import Execution, Executor
 from sa_engine.network.guard import EntryGuard
 from sa_engine.network.ledger import Ledger, LedgerRow
+from sa_engine.network.limits import Account, SpendBook
 from sa_engine.sizing import uses_capital_basis
 
 log = logging.getLogger("sa.follower")
@@ -101,6 +104,7 @@ class FollowerBot:
         executor: Executor,
         ledger: Ledger,
         guard: EntryGuard | None,
+        spend: SpendBook | None = None,
         verifiers: Mapping[str, Anchor] | None = None,
         rules: Mapping[str, ProviderRuleSet] | None = None,
         allocation: PowerAllocation | None = None,
@@ -123,6 +127,7 @@ class FollowerBot:
         self.providers = list(dict.fromkeys(providers))
         self.executor, self.ledger = executor, ledger
         self.guard = guard  # None only where there is no market at all (tests); `sa follow` always has one (SEP-14.7)
+        self.spend = spend or SpendBook({})  # no limits unless the follower set some (SEP-14.1)
         self.verifiers: Mapping[str, Anchor] = verifiers or {}
         self.rules: dict[str, ProviderRuleSet] = dict(rules or {})
         self.allocation, self.clock = allocation, clock
@@ -521,20 +526,32 @@ class FollowerBot:
             created_ms=signal.created_ms, signal_json=signal.model_dump_json(),
         )  # fmt: skip
         now_ms = int(self.clock() * 1000)
-        refusal = (
-            await self.guard.refusal(signal, now_ms)
-            if self.guard is not None and uses_capital_basis(intent)  # exits are never checked (SEP-14.8)
-            else None
-        )
-        self.ledger.set_execution(
-            Execution(ev.id, False, reason=f"entry guard: {refusal}", ts_ms=now_ms)  # never queued (SEP-14.7)
-            if refusal is not None
-            else await self.executor.execute(ev.id, intent, now_ms)
-        )
+        account = self.executor.account(now_ms)  # before the order: an entry's cost is a share of this equity
+        refusal = await self._entry_refusal(provider, signal, intent, now_ms, account)
+        if refusal is not None:
+            self.ledger.set_execution(Execution(ev.id, False, reason=refusal, ts_ms=now_ms))  # never queued (SEP-14.7)
+        else:
+            execution = await self.executor.execute(ev.id, intent, now_ms)
+            if execution.placed or execution.queued:
+                self.spend.placed(provider, intent, account)
+            self.ledger.set_execution(execution)
         self._anchor_check(ref)
         row = self.ledger.get(ev.id)
         assert row is not None
         return row
+
+    async def _entry_refusal(
+        self, provider: str, signal: Signal, intent: OrderIntent, now_ms: int, account: Account | None
+    ) -> str | None:
+        """Why an entry may not be placed; None for an exit, which is never checked (SEP-14.8)."""
+        if not uses_capital_basis(intent):
+            return None
+        if self.guard is not None:
+            why = await self.guard.refusal(signal, now_ms)
+            if why is not None:
+                return f"entry guard: {why}"
+        why = self.spend.refusal(provider, intent, account)
+        return None if why is None else f"spend limit: {why}"
 
     def _chain(self, provider: str, signal: Signal, ref: str) -> tuple[str, str]:
         head = self.ledger.head(provider, signal.strategy_id)

@@ -78,6 +78,7 @@ class FakeFollowerExecutor:
         self.instrument, self.capital = instrument, capital
         self.submitted: list[Any] = []
         self.results: list[Any] = []
+        self.account_view = None  # the account is unknown until the node runs
         self.ran_for: float | None = None
         self.thread = ""
         FakeFollowerExecutor.instances.append(self)

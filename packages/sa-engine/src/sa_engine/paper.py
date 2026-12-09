@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict
 
 from sa_engine.compile import ExecutionBase, IntentHook, compile_strategy
 from sa_engine.intent import OrderIntent, from_nautilus_id, normalize_instrument, to_nautilus_id
+from sa_engine.network.limits import Account
 from sa_engine.node import IntentRunner, NodeSession
 from sa_engine.protection import DISASTER_LIMIT_OFFSET, check_disaster_stop_pct
 from sa_engine.report import Fill, Trade, match_trades
@@ -346,6 +347,7 @@ class FollowerStrategy(ExecutionBase):
         self._held: list[_HeldSell] = []
         self._stop_intents: dict[str, tuple[OrderIntent, str | None]] = {}
         self._reported: set[str] = set()  # tags whose end is reported by their own path
+        self.account_view: Account | None = None  # read by the follower bot's thread for spend limits (SEP-14.1)
 
     def exec_algorithms(self) -> list[ExecAlgorithm]:
         return [self._gate]
@@ -361,7 +363,31 @@ class FollowerStrategy(ExecutionBase):
     def on_stop(self) -> None:
         self._drop_parked("the node stopped while the close waited for its entry order")
 
+    def _view_account(self) -> None:
+        """Publish the account as one immutable value: the bot reads it from another thread."""
+        if self._instrument is None or self._last_price <= 0:
+            return
+        # Nautilus counts the position in equity on cash and margin accounts alike (its mark value or its
+        # unrealized PnL), so equity minus the position value is the cash a spot account holds on both.
+        self.account_view = Account(self.equity(), self.position().qty * self._last_price, self._resting_buys())
+
+    def _resting_buys(self) -> float:
+        """Cost of this strategy's buy orders not filled yet, at their own price (a market order at the last one)."""
+        total = 0.0
+        for order in self.cache.orders_open(instrument_id=self._iid, strategy_id=self.id):
+            if order.side != OrderSide.BUY:
+                continue
+            if order.has_price:
+                px = order.price.as_double()
+            elif order.has_trigger_price:
+                px = order.trigger_price.as_double()
+            else:
+                px = self._last_price
+            total += order.leaves_qty.as_double() * px
+        return total
+
     def _quote(self, tick: object) -> None:
+        self._view_account()
         waiting, self._waiting = self._waiting, []
         for intent, ref in waiting:
             self._execute_now(intent, ref)
@@ -411,6 +437,7 @@ class FollowerStrategy(ExecutionBase):
         def send() -> None:
             self._record(ExecutionResult(intent, True, "", ref), tag)  # before the submit: a denial can follow at once
             self._submit_sized(intent, tag, quantity, reduce_only=intent.action == "close")
+            self._view_account()  # a resting buy now holds cash the next entry may not count on (SEP-14.1)
             if intent.order_type == "stop":
                 self._stop_intents[tag] = (intent, ref)
             if intent.side == "buy":
@@ -625,6 +652,7 @@ class FollowerStrategy(ExecutionBase):
 
     # -- order events
     def _filled(self, tag: str, price: float, qty: float, ts: int, done: bool) -> None:
+        self._view_account()
         if self._is_disaster(tag):
             if done and self._disaster is not None and self._disaster.tag == tag:
                 self._cancel_reduce_only()
@@ -722,3 +750,8 @@ class FollowerExecutor(IntentRunner):
     @property
     def results(self) -> list[ExecutionResult]:
         return self.strategy.results
+
+    @property
+    def account_view(self) -> Account | None:
+        """The account as the node last saw it; safe to read from the follower bot's thread (SEP-14.1)."""
+        return self.strategy.account_view

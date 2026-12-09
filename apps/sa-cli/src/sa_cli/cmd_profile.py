@@ -1,4 +1,4 @@
-"""``sa profile show`` / ``sa profile set``: the follower's own settings (SEP-14.5, SEP-14.6).
+"""``sa profile show`` / ``set`` / ``limit``: the follower's own settings (SEP-14.1, SEP-14.5, SEP-14.6).
 
 The profile is ``<home>/profile.json``: plain JSON, a closed schema, no secrets. A missing file means the defaults.
 """
@@ -6,11 +6,13 @@ The profile is ``<home>/profile.json``: plain JSON, a closed schema, no secrets.
 from __future__ import annotations
 
 import argparse
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from sa_cli.home import CliError, Home
 from sa_engine.network.guard import DEFAULT_MAX_CHASE_SIGMA, check_max_chase_sigma
+from sa_engine.network.limits import ProviderLimits
 from sa_engine.protection import check_disaster_stop_pct
 
 DEFAULT_DISASTER_STOP_PCT = 10.0
@@ -18,6 +20,7 @@ SETTINGS = {
     "disaster-stop-pct": "disaster_stop_pct",
     "max-chase-sigma": "max_chase_sigma",
 }  # CLI name -> profile field
+_PUBKEY = re.compile(r"^[0-9a-f]{64}$")
 
 
 class FollowerProfile(BaseModel):
@@ -34,6 +37,21 @@ class FollowerProfile(BaseModel):
         default=DEFAULT_MAX_CHASE_SIGMA,
         description="refuse an entry when the price has run this many standard deviations past the signal; 0 = off",
     )
+
+    providers: dict[str, ProviderLimits] = Field(
+        default_factory=dict,
+        description="spend limits per followed provider, by public key (SEP-14.1)",
+    )
+
+    @field_validator("providers")
+    @classmethod
+    def _pubkeys(cls, value: dict[str, ProviderLimits]) -> dict[str, ProviderLimits]:
+        for key in value:
+            if not _PUBKEY.match(key):
+                raise ValueError(
+                    f"provider {key!r} must be a 64-character lowercase hex public key"
+                )
+        return value
 
     @field_validator("disaster_stop_pct")
     @classmethod
@@ -86,10 +104,23 @@ def _describe(profile: FollowerProfile, home: Home) -> list[str]:
         if sigma == 0
         else f"an entry is refused when the price ran more than {sigma:g} standard deviations past the signal"
     )
-    return [
+    lines = [
         f"disaster-stop-pct {pct:g} ({source}): {meaning}",
         f"max-chase-sigma {sigma:g} ({source}): {chase}",
     ]
+    if not profile.providers:
+        return [
+            *lines,
+            "provider limits: none, each provider may spend all of your equity (set with `sa profile limit`)",
+        ]
+    return lines + [
+        f"limit {key[:12]}..: {_limits_text(lim)}" for key, lim in sorted(profile.providers.items())
+    ]
+
+
+def _limits_text(lim: ProviderLimits) -> str:
+    top = "none" if lim.max_balance is None else f"{lim.max_balance:g}"
+    return f"spend cap {lim.spend_cap_pct:g}% of equity, min balance {lim.min_balance:g}, max balance {top}"
 
 
 def show(args: argparse.Namespace, home: Home) -> int:
@@ -115,6 +146,39 @@ def set_value(args: argparse.Namespace, home: Home) -> int:
         )  # validate what is about to be written
     except ValidationError as exc:
         raise CliError(f"{args.setting} {args.value}: {_first_line(exc)}") from None
+    save_profile(home, profile)
+    for line in _describe(profile, home):
+        print(line)
+    return 0
+
+
+def set_limit(args: argparse.Namespace, home: Home) -> int:
+    """Set, change or clear one provider's spend limits (SEP-14.1); options left out keep their value."""
+    key = args.provider.lower()
+    if not _PUBKEY.match(key):
+        raise CliError(f"provider {args.provider!r} must be a 64-character hex public key")
+    profile = load_profile(home)
+    providers = dict(profile.providers)
+    if args.clear:
+        providers.pop(key, None)
+    else:
+        changes: dict[str, float | None] = {}
+        if args.spend_cap is not None:
+            changes["spend_cap_pct"] = args.spend_cap
+        if args.min_balance is not None:
+            changes["min_balance"] = args.min_balance
+        if args.max_balance is not None:
+            changes["max_balance"] = args.max_balance or None  # 0 removes the maximum
+        if not changes:
+            raise CliError(
+                "name a limit to set: --spend-cap PCT, --min-balance N or --max-balance N (or --clear)"
+            )
+        current = providers.get(key, ProviderLimits())
+        try:
+            providers[key] = ProviderLimits.model_validate({**current.model_dump(), **changes})
+        except ValidationError as exc:
+            raise CliError(f"limit {key[:12]}..: {_first_line(exc)}") from None
+    profile = profile.model_copy(update={"providers": providers})
     save_profile(home, profile)
     for line in _describe(profile, home):
         print(line)
