@@ -17,8 +17,9 @@ Checks, in order, for each signal (relayed or read from a file, SEP-3.29):
 
 8. an entry (open, adjust-buy) passes the entry guard (SEP-14.6, SEP-14.7). A refused entry is still accepted, so the
    chain moves on, but it never reaches the executor. Exits are never checked (SEP-14.8).
-9. an entry fits its provider's spend cap and the minimum and maximum balance (SEP-14.1); one that does not is
-   refused the same way, and the ledger names the limit.
+9. no entry opens while the day's loss has reached the daily loss limit (SEP-14.2), and an entry fits its
+   provider's spend cap and the minimum and maximum balance (SEP-14.1); one that does not is refused the same
+   way, and the ledger names the limit.
 
 A rejected signal is never executed. Everything, accepted or not, is in the ledger with its receive time.
 """
@@ -69,7 +70,7 @@ from sa_engine.intent import OrderIntent
 from sa_engine.network.executor import Execution, Executor
 from sa_engine.network.guard import EntryGuard
 from sa_engine.network.ledger import Ledger, LedgerRow
-from sa_engine.network.limits import Account, SpendBook
+from sa_engine.network.limits import Account, DailyLoss, SpendBook
 from sa_engine.sizing import uses_capital_basis
 
 log = logging.getLogger("sa.follower")
@@ -105,6 +106,7 @@ class FollowerBot:
         ledger: Ledger,
         guard: EntryGuard | None,
         spend: SpendBook | None = None,
+        daily: DailyLoss | None = None,
         verifiers: Mapping[str, Anchor] | None = None,
         rules: Mapping[str, ProviderRuleSet] | None = None,
         allocation: PowerAllocation | None = None,
@@ -128,6 +130,7 @@ class FollowerBot:
         self.executor, self.ledger = executor, ledger
         self.guard = guard  # None only where there is no market at all (tests); `sa follow` always has one (SEP-14.7)
         self.spend = spend or SpendBook({})  # no limits unless the follower set some (SEP-14.1)
+        self.daily = daily or DailyLoss()  # off unless the follower set a limit (SEP-14.2)
         self.verifiers: Mapping[str, Anchor] = verifiers or {}
         self.rules: dict[str, ProviderRuleSet] = dict(rules or {})
         self.allocation, self.clock = allocation, clock
@@ -550,6 +553,9 @@ class FollowerBot:
             why = await self.guard.refusal(signal, now_ms)
             if why is not None:
                 return f"entry guard: {why}"
+        why = self.daily.refusal(account, now_ms)
+        if why is not None:
+            return f"daily loss limit: {why}"
         why = self.spend.refusal(provider, intent, account)
         return None if why is None else f"spend limit: {why}"
 
@@ -610,4 +616,5 @@ class FollowerBot:
             "filled": sum(r.filled for r in rows),
             "anchored_ok": sum(r.anchor_status == "ok" for r in rows),
             "account": self.executor.snapshot(int(self.clock() * 1000)),
+            "daily_loss": self.daily.status() if self.daily.active else None,
         }

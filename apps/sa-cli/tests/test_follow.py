@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from sa_core.power import DEFAULT_TIERS, ruleset_event, sign_ruleset
 from sa_core.signals import build_signal_event
 from sa_core.trackrecord import Candle
 from sa_engine.network.ledger import Ledger
+from sa_engine.network.limits import DAILY_LOSS_FILE, DailyLossState
 from sa_engine.network.replay import ReplaySpec
 
 
@@ -260,3 +262,52 @@ def test_follow_reports_a_provider_without_a_rule_set(
 def test_the_home_can_be_missing_its_delegation(cli: Cli) -> None:
     cli.ok("keys", "init")
     assert "no delegation" in cli.fail("follow", "--provider", "ab" * 32, "--relay", "ws://x")
+
+
+# ---------------------------------------------------------------- SEP-14.2: daily loss limit
+
+
+def _stopped_today(demo: Cli) -> Path:
+    path = demo.home().root / "follower" / DAILY_LOSS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    today = datetime.now(UTC).date().isoformat()
+    state = DailyLossState(
+        day=today, open_equity=10_000.0, stopped="lost 600.00 since today, limit 500.00"
+    )
+    path.write_text(state.model_dump_json())
+    return path
+
+
+def test_follow_opens_nothing_while_the_day_is_stopped_and_resume_lifts_it(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    demo.ok("profile", "set", "daily-loss-pct", "5")
+    path = _stopped_today(demo)
+    text, provider = provider_signal(demo)
+    file = tmp_path / "signal.json"
+    file.write_text(text)
+    args = ("follow", "--signal-file", file, "--provider", provider, "--replay-spec", spec_file)
+    out = demo.ok(*args, "--ledger", tmp_path / "a.sqlite")
+    assert "seq 1: accepted, not placed: daily loss limit: lost 600.00 since today" in out
+    assert demo.ok("resume") == "resumed: the day's loss is counted again from now\n"
+    assert DailyLossState.model_validate_json(path.read_text()).rebase
+    out = demo.ok(*args, "--ledger", tmp_path / "b.sqlite")
+    assert "seq 1: accepted, 0.1 @" in out  # counted again from the account's equity now
+
+
+def test_resume_with_nothing_stopped_says_so(demo: Cli) -> None:
+    assert demo.ok("resume") == "nothing to resume: entries are not stopped\n"
+
+
+def test_a_damaged_daily_loss_file_is_one_line_for_follow_and_resume(
+    demo: Cli, spec_file: Path, tmp_path: Path
+) -> None:
+    demo.ok("profile", "set", "daily-loss-abs", "100")
+    path = demo.home().root / "follower" / DAILY_LOSS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    for err in (
+        demo.fail("resume"),
+        demo.fail("follow", "--signal-file", tmp_path / "x.json", "--replay-spec", spec_file),
+    ):
+        assert err.count("\n") == 1 and "is damaged" in err and "delete it" in err

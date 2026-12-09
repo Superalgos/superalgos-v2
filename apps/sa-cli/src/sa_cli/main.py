@@ -255,6 +255,10 @@ def build_parser() -> argparse.ArgumentParser:
     plim.add_argument("--clear", action="store_true", help="remove this provider's limits")
     plim.set_defaults(func=cmd_profile.set_limit)
 
+    sub.add_parser(
+        "resume", help="lift today's daily-loss stop: the follower opens positions again (SEP-14.2)"
+    ).set_defaults(func=cmd_follow.resume)
+
     # follow
     fol = sub.add_parser(
         "follow", help="follower bot: verify signals and trade them (paper or testnet)"

@@ -1,4 +1,4 @@
-"""Per-provider spend limits for a follower (SEP-14.1).
+"""A follower's risk limits: per-provider spend limits (SEP-14.1) and the daily loss limit (SEP-14.2).
 
 For each followed provider the follower may set:
 
@@ -22,6 +22,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -110,3 +112,104 @@ class SpendBook:
             return
         keep = 1.0 - intent.size_fraction  # size_fraction is in (0, 1]
         self.exposure = {p: v * keep for p, v in self.exposure.items()}
+
+
+# ------------------------------------------------------------------------------------------ SEP-14.2: daily loss
+DAILY_LOSS_FILE = "daily-loss.json"
+
+
+class DailyLossState(BaseModel):
+    """What the follower remembers about the current UTC day, so a restart keeps the stop."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: str  # YYYY-MM-DD, UTC
+    open_equity: float  # equity at the first check of the day (or at the last resume)
+    stopped: str | None = None  # why entries stopped, while they are stopped
+    rebase: bool = False  # set by a manual resume: the next check starts the day's count again
+
+
+def check_daily_loss_pct(value: float) -> float:
+    if not 0 <= value <= 100:  # NaN fails every comparison
+        raise ValueError(f"daily-loss-pct must be in [0, 100], got {value}; use 0 to turn it off")
+    return value
+
+
+def check_daily_loss_abs(value: float) -> float:
+    if not 0 <= value < math.inf:
+        raise ValueError(f"daily-loss-abs must be 0 or more, got {value}; use 0 to turn it off")
+    return value
+
+
+class DailyLoss:
+    """Stops new entries for the rest of the UTC day once equity has fallen ``pct`` percent or ``abs_`` (quote
+    currency) below where the day started, whichever comes first. Open positions count: equity is marked at the
+    last price. Exits still go out (SEP-14.8). A manual resume (:func:`resume_daily_loss`) starts the day's count
+    again from the equity at that moment.
+    """
+
+    def __init__(self, *, pct: float = 0.0, abs_: float = 0.0, path: Path | None = None) -> None:
+        self.pct, self.abs_ = check_daily_loss_pct(pct), check_daily_loss_abs(abs_)
+        self.path = path
+        self.state: DailyLossState | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.pct > 0 or self.abs_ > 0
+
+    def limit(self, open_equity: float) -> float:
+        """The loss that stops entries today, in the quote currency: the smaller of the two that are set."""
+        return min(v for v in (self.pct / 100 * open_equity, self.abs_) if v > 0)
+
+    def refusal(self, account: Account | None, now_ms: int) -> str | None:
+        """Why no entry may open now; None while the day's loss is under the limit."""
+        if not self.active:
+            return None
+        if account is None or account.equity <= 0:
+            return "account balance not known yet"
+        state = self._load()
+        day = datetime.fromtimestamp(now_ms / 1000, UTC).date().isoformat()
+        if state is None or state.day != day or state.rebase:
+            state = DailyLossState(day=day, open_equity=account.equity)  # a new day, or a resume
+        if state.stopped is None:
+            loss, limit = state.open_equity - account.equity, self.limit(state.open_equity)
+            if loss >= limit:
+                why = (
+                    f"lost {loss:.2f} since {day} 00:00 UTC (equity {state.open_equity:.2f} -> {account.equity:.2f}),"
+                    f" limit {limit:.2f}; entries resume tomorrow (UTC) or after `sa resume`"
+                )
+                state = state.model_copy(update={"stopped": why})
+        self._save(state)
+        return state.stopped
+
+    def status(self) -> dict[str, object]:
+        """For the follower's summary: the limits in force and whether entries are stopped."""
+        state = self._load()
+        return {"pct": self.pct, "abs": self.abs_, "day": state and state.day, "stopped": state and state.stopped}
+
+    def _load(self) -> DailyLossState | None:
+        if self.path is None or not self.path.exists():
+            return self.state
+        try:
+            return DailyLossState.model_validate_json(self.path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            raise ValueError(f"{self.path} is damaged ({first}); delete it to start the day's count again") from exc
+
+    def _save(self, state: DailyLossState) -> None:
+        self.state = state
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(state.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+
+def resume_daily_loss(path: Path) -> bool:
+    """Lift today's stop: the next check starts counting the day's loss again. False when nothing was stopped."""
+    if not path.exists():
+        return False
+    state = DailyLossState.model_validate_json(path.read_text(encoding="utf-8"))
+    if state.stopped is None:
+        return False
+    resumed = state.model_copy(update={"stopped": None, "rebase": True})
+    path.write_text(resumed.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return True

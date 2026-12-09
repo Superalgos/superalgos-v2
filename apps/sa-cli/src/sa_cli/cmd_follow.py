@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from pydantic import SecretStr
 
 from sa_cli.cmd_exchange import BINANCE_TESTNET
-from sa_cli.cmd_profile import FollowerProfile, load_profile
+from sa_cli.cmd_profile import FollowerProfile, _first_line, load_profile
 from sa_cli.home import CliError, Home
 from sa_cli.tsa_config import load_tsa_settings
 from sa_core.keys import ExchangeCredentials, NotEd25519Error, normalize_ed25519_secret
@@ -30,7 +30,7 @@ from sa_engine.network.executor import (
 from sa_engine.network.follower import FollowerBot, FollowerError
 from sa_engine.network.guard import BinanceMarketData, EntryGuard, FeedMarketData, MarketData
 from sa_engine.network.ledger import Ledger, LedgerRow
-from sa_engine.network.limits import SpendBook
+from sa_engine.network.limits import DAILY_LOSS_FILE, DailyLoss, SpendBook, resume_daily_loss
 from sa_engine.network.replay import (
     PriceFeed,
     ReplayError,
@@ -117,6 +117,37 @@ def _executor(
     return NautilusPaperExecutor(inner), inner, [], BinanceMarketData()
 
 
+def _daily_loss(home: Home, profile: FollowerProfile) -> DailyLoss:
+    """The day's loss limit, with its state in the home so a restart keeps the stop (SEP-14.2)."""
+    daily = DailyLoss(
+        pct=profile.daily_loss_pct,
+        abs_=profile.daily_loss_abs,
+        path=home.root / "follower" / DAILY_LOSS_FILE,
+    )
+    try:
+        daily.status()  # a damaged state file stops here, before any signal
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+    return daily
+
+
+def resume(args: argparse.Namespace, home: Home) -> int:
+    """`sa resume`: lift today's daily-loss stop; a running follower opens positions again at its next entry."""
+    path = home.root / "follower" / DAILY_LOSS_FILE
+    try:
+        lifted = resume_daily_loss(path)
+    except ValueError as exc:
+        raise CliError(
+            f"{path} is damaged ({_first_line(exc)}); delete it to start the day's count again"
+        ) from None
+    print(
+        "resumed: the day's loss is counted again from now"
+        if lifted
+        else "nothing to resume: entries are not stopped"
+    )
+    return 0
+
+
 def _report_key(args: argparse.Namespace) -> str:
     return "testnet" if args.executor == "testnet" else "paper"
 
@@ -153,7 +184,7 @@ def follow(args: argparse.Namespace, home: Home) -> int:
     allocation = None if args.signal_file or args.no_allocation else home.last_allocation()
     bot = FollowerBot(
         device=device, delegation=delegation, relay_url=args.relay or "ws://unused", providers=providers, executor=executor,
-        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
+        ledger=ledger, guard=EntryGuard(market, profile.max_chase_sigma), spend=SpendBook(profile.providers), daily=_daily_loss(home, profile), verifiers=load_tsa_settings(args.tsa_config).verifiers(), allocation=allocation, allow_gaps=args.allow_gaps,
         max_age_s=args.max_age, bar_grace_s=args.bar_grace, reorder_wait_s=args.reorder_wait,
     )  # fmt: skip
     try:
