@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import statistics
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -116,6 +117,47 @@ def test_bars_group_minute_candles_on_the_signals_grid_and_the_forming_bar_is_le
     assert bar_closes(minutes, BAR, TF) == {BAR - TF: 159.0}  # nothing after the second bar yet: still forming
     assert bar_closes([*minutes, _candle(BAR + TF, 1.0)], BAR, TF) == {BAR - TF: 159.0, BAR: 219.0}
     assert bar_closes([], BAR, TF) == {}
+
+
+def test_a_spike_of_exactly_four_sigma_is_refused() -> None:
+    edge = candles([*CALM, statistics.fmean(CALM) + 4.0 * statistics.stdev(CALM)])
+    assert (refusal(edge, float(edge[-2].close)) or "").startswith("spike: the last closed bar's log return is 4.00")
+
+
+def test_a_smaller_vol_window_needs_only_that_many_bars() -> None:
+    cs = candles([*CALM[-5:], 0.0])  # 6 closed bars before the signal bar, not 21
+    assert refusal(cs, 50_000.0) is not None
+    window_of_five = entry_refusal(
+        side="buy",
+        bar_open_ms=BAR,
+        timeframe_s=TF_S,
+        candles=cs,
+        last_price=50_000.0,
+        now_ms=NOW_MS,
+        max_chase_sigma=3.0,
+        vol_window=5,
+    )
+    assert window_of_five is None
+
+
+@pytest.mark.parametrize("bad", [0.0, -5.0])
+def test_a_non_positive_close_is_missing_data_not_a_crash(bad: float) -> None:
+    cs = candles([*CALM, 0.0])
+    cs[3] = _candle(cs[3].open_time_ms, bad)
+    assert (refusal(cs, 50_000.0) or "").startswith(f"{DATA_MISSING}: a candle with a non-positive close")
+
+
+def test_two_candles_at_the_same_time_are_missing_data_whatever_their_order() -> None:
+    base, dup = candles([*CALM, 0.0]), _candle(BAR, 999.0)
+    for cs in ([dup, *base], [*base, dup]):
+        assert (refusal(cs, 50_000.0) or "").startswith(f"{DATA_MISSING}: two candles open at {BAR}")
+
+
+def test_a_candle_stamped_after_now_is_ignored() -> None:
+    """The exchange's clock may run slightly ahead: a candle from after now says nothing about the past."""
+    base = candles([*CALM, 0.0])
+    ahead = [_candle(NOW_MS + k * 60_000, 1.0) for k in range(1, 120)]
+    assert refusal([*base, *ahead], 50_000.0) == refusal(base, 50_000.0) is None
 
 
 @pytest.mark.parametrize("value", [-0.01, 10.01, math.nan, math.inf])

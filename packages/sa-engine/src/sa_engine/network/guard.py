@@ -92,6 +92,14 @@ def entry_refusal(
     chase_on = max_chase_sigma > 0
     if chase_on and (last_price is None or not math.isfinite(last_price) or last_price <= 0):
         return f"{DATA_MISSING}: no last trade price"
+    candles = [c for c in candles if c.open_time_ms <= now_ms]  # the exchange's clock may run ahead of ours
+    seen: set[int] = set()
+    for c in candles:
+        if c.close <= 0:
+            return f"{DATA_MISSING}: a candle with a non-positive close at {c.open_time_ms}"
+        if c.open_time_ms in seen:  # two versions of one minute: neither can be trusted over the other
+            return f"{DATA_MISSING}: two candles open at {c.open_time_ms}"
+        seen.add(c.open_time_ms)
     if not candles:
         return f"{DATA_MISSING}: no candles"
     age_ms = now_ms - max(c.open_time_ms for c in candles)
