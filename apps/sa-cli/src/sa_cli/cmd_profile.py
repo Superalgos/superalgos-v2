@@ -12,13 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from sa_cli.home import CliError, Home
 from sa_engine.network.guard import DEFAULT_MAX_CHASE_SIGMA, check_max_chase_sigma
-from sa_engine.network.limits import ProviderLimits
+from sa_engine.network.limits import ProviderLimits, check_daily_loss_abs, check_daily_loss_pct
 from sa_engine.protection import check_disaster_stop_pct
 
 DEFAULT_DISASTER_STOP_PCT = 10.0
 SETTINGS = {
     "disaster-stop-pct": "disaster_stop_pct",
     "max-chase-sigma": "max_chase_sigma",
+    "daily-loss-pct": "daily_loss_pct",
+    "daily-loss-abs": "daily_loss_abs",
 }  # CLI name -> profile field
 _PUBKEY = re.compile(r"^[0-9a-f]{64}$")
 
@@ -38,6 +40,16 @@ class FollowerProfile(BaseModel):
         description="refuse an entry when the price has run this many standard deviations past the signal; 0 = off",
     )
 
+    daily_loss_pct: float = Field(
+        default=0.0,
+        description="stop entries for the UTC day after equity falls this percent; 0 = off",
+    )
+
+    daily_loss_abs: float = Field(
+        default=0.0,
+        description="stop entries for the UTC day after equity falls this much (USDT); 0 = off",
+    )
+
     providers: dict[str, ProviderLimits] = Field(
         default_factory=dict,
         description="spend limits per followed provider, by public key (SEP-14.1)",
@@ -52,6 +64,16 @@ class FollowerProfile(BaseModel):
                     f"provider {key!r} must be a 64-character lowercase hex public key"
                 )
         return value
+
+    @field_validator("daily_loss_pct")
+    @classmethod
+    def _daily_pct(cls, value: float) -> float:
+        return check_daily_loss_pct(value)
+
+    @field_validator("daily_loss_abs")
+    @classmethod
+    def _daily_abs(cls, value: float) -> float:
+        return check_daily_loss_abs(value)
 
     @field_validator("disaster_stop_pct")
     @classmethod
@@ -107,6 +129,8 @@ def _describe(profile: FollowerProfile, home: Home) -> list[str]:
     lines = [
         f"disaster-stop-pct {pct:g} ({source}): {meaning}",
         f"max-chase-sigma {sigma:g} ({source}): {chase}",
+        f"daily-loss-pct {profile.daily_loss_pct:g} ({source}): {_daily_text(profile.daily_loss_pct, '%')}",
+        f"daily-loss-abs {profile.daily_loss_abs:g} ({source}): {_daily_text(profile.daily_loss_abs, ' USDT')}",
     ]
     if not profile.providers:
         return [
@@ -116,6 +140,12 @@ def _describe(profile: FollowerProfile, home: Home) -> list[str]:
     return lines + [
         f"limit {key[:12]}..: {_limits_text(lim)}" for key, lim in sorted(profile.providers.items())
     ]
+
+
+def _daily_text(value: float, unit: str) -> str:
+    if value == 0:
+        return "off"
+    return f"no new entries for the rest of the UTC day once equity is {value:g}{unit} below the day's start"
 
 
 def _limits_text(lim: ProviderLimits) -> str:

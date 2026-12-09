@@ -28,6 +28,8 @@ def test_the_default_is_ten_percent_and_no_file_is_written(cli: Cli) -> None:
         "disaster-stop-pct 10 (default): one stop-limit rests 10% below your average entry\n"
         "max-chase-sigma 3 (default): an entry is refused when the price ran more than 3 standard deviations"
         " past the signal\n"
+        "daily-loss-pct 0 (default): off\n"
+        "daily-loss-abs 0 (default): off\n"
         "provider limits: none, each provider may spend all of your equity (set with `sa profile limit`)\n"
     )
     assert not cli.home().profile_path.exists()
@@ -41,6 +43,8 @@ def test_set_writes_plain_json_and_show_reads_it_back(cli: Cli) -> None:
     assert json.loads(path.read_text()) == {
         "disaster_stop_pct": 7.5,
         "max_chase_sigma": 3.0,
+        "daily_loss_pct": 0.0,
+        "daily_loss_abs": 0.0,
         "providers": {},
     }
     assert "disaster-stop-pct 7.5 (profile)" in cli.ok("profile", "show")
@@ -234,3 +238,37 @@ def test_limit_needs_a_real_public_key(cli: Cli) -> None:
 def test_a_profile_with_a_bad_provider_key_is_refused() -> None:
     with pytest.raises(ValidationError, match="64-character lowercase hex"):
         FollowerProfile.model_validate({"providers": {"AB" * 32: {}}})
+
+
+# ---------------------------------------------------------------- SEP-14.2: daily loss limit
+
+
+def test_daily_loss_limits_set_show_and_turn_off(cli: Cli) -> None:
+    out = cli.ok("profile", "set", "daily-loss-pct", "5")
+    assert (
+        "daily-loss-pct 5 (profile): no new entries for the rest of the UTC day once equity is 5% below"
+        in out
+    )
+    out = cli.ok("profile", "set", "daily-loss-abs", "250")
+    assert "daily-loss-abs 250 (profile): no new entries" in out and "250 USDT below" in out
+    profile = load_profile(cli.home())
+    assert (profile.daily_loss_pct, profile.daily_loss_abs) == (5, 250)
+    assert "daily-loss-pct 0 (profile): off" in cli.ok("profile", "set", "daily-loss-pct", "0")
+
+
+@pytest.mark.parametrize(
+    ("setting", "bad", "message"),
+    [
+        ("daily-loss-pct", "-1", "[0, 100]"),
+        ("daily-loss-pct", "100.5", "[0, 100]"),
+        ("daily-loss-pct", "nan", "[0, 100]"),
+        ("daily-loss-abs", "-1", "0 or more"),
+        ("daily-loss-abs", "inf", "0 or more"),
+    ],
+)
+def test_daily_loss_values_outside_the_range_are_refused(
+    cli: Cli, setting: str, bad: str, message: str
+) -> None:
+    err = cli.fail("profile", "set", setting, bad)
+    assert err.count("\n") == 1 and message in err and "0 to turn it off" in err
+    assert not cli.home().profile_path.exists()
