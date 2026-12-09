@@ -541,12 +541,15 @@ DESIGNER_ROUTES = {
     "/api/strategy/validate",
     "/api/backtests/run",
 }  # F4: validate is pure, run is loopback-only
+KILL_ROUTE = (
+    "/api/me/kill"  # SEP-14.4: only stops following, only for a session signed in as the follower
+)
 
 
 def test_only_the_sign_in_routes_change_state_and_none_answers_2xx_unauthenticated(
     client: TestClient, config: ApiConfig
 ) -> None:
-    """SEP-1.8: the only non-GET routes are /api/auth/* and the two strategy-designer routes (tests/test_f4_designer.py
+    """SEP-1.8: the only non-GET routes are /api/auth/*, the kill switch (SEP-14.4) and the two strategy-designer routes (tests/test_f4_designer.py
     covers those); nothing else accepts a write verb, and the ones that do
     answer 2xx only for a valid signature (verify) or a valid session (logout). `nonce` is the unauthenticated start of
     the sign-in: it only reserves one bounded single-use nonce and changes nothing a request can use without a signature."""
@@ -557,7 +560,8 @@ def test_only_the_sign_in_routes_change_state_and_none_answers_2xx_unauthenticat
         for m in getattr(r, "methods", set())
         if m not in {"GET", "HEAD"}
     }
-    assert writes == {("POST", p) for p in AUTH_ROUTES | DESIGNER_ROUTES}
+    assert writes == {("POST", p) for p in AUTH_ROUTES | DESIGNER_ROUTES | {KILL_ROUTE}}
+    assert client.post(KILL_ROUTE, json={"cancel_disaster_stop": True}).status_code == 401
     for path in (
         "/api/providers",
         "/api/me",

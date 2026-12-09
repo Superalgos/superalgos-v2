@@ -255,6 +255,27 @@ def build_parser() -> argparse.ArgumentParser:
     plim.add_argument("--clear", action="store_true", help="remove this provider's limits")
     plim.set_defaults(func=cmd_profile.set_limit)
 
+    kil = sub.add_parser(
+        "kill",
+        help="kill switch: cancel the running follower's open orders and stop all following (SEP-14.4)",
+    )
+    kil.add_argument(
+        "--cancel-disaster-stop",
+        action="store_true",
+        help="cancel the disaster stop too; by default it stays resting as the open position's floor",
+    )
+    kil.add_argument(
+        "--clear", action="store_true", help="turn the kill switch off: `sa follow` may start again"
+    )
+    kil.add_argument(
+        "--wait",
+        type=float,
+        default=15.0,
+        metavar="S",
+        help="seconds to wait for a running follower to answer",
+    )
+    kil.set_defaults(func=cmd_follow.kill)
+
     res = sub.add_parser(
         "resume",
         help="lift today's daily-loss stop and every paused provider, or one provider (SEP-14.2, SEP-14.3)",

@@ -9300,6 +9300,32 @@
   "POST /api/auth/verify": {
     "address": "0x5A2b00000000000000000000000000000000c0de"
   },
+  "GET /api/me/kill": [
+    {
+      "on": false,
+      "at_ms": null,
+      "by": null,
+      "cancel_disaster_stop": false,
+      "handled_ms": null,
+      "outcome": null
+    },
+    {
+      "on": true,
+      "at_ms": 1791878400000,
+      "by": "dashboard",
+      "cancel_disaster_stop": false,
+      "handled_ms": 1791878403000,
+      "outcome": "cancelled 2 open order(s) (confirmed); disaster stop: kept"
+    }
+  ],
+  "POST /api/me/kill": {
+    "on": true,
+    "at_ms": 1791878400000,
+    "by": "dashboard",
+    "cancel_disaster_stop": false,
+    "handled_ms": null,
+    "outcome": null
+  },
   "POST /api/auth/logout": {},
   "GET /api/governance/proposals": [
     {

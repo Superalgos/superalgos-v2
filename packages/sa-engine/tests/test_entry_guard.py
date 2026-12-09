@@ -21,7 +21,7 @@ from sa_core.signals import build_signal_event
 from sa_core.trackrecord import Candle
 
 from sa_engine.intent import OrderIntent
-from sa_engine.network.executor import Execution
+from sa_engine.network.executor import Execution, KillReport
 from sa_engine.network.follower import FollowerBot
 from sa_engine.network.guard import (
     DATA_MISSING,
@@ -250,6 +250,9 @@ class Recorder:
 
     def account(self, now_ms: int) -> None:
         return None
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        return KillReport(0, "none", True)
 
 
 def bot(tmp: Path, p: Identity, market: Market, executor: Recorder) -> FollowerBot:

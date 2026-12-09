@@ -281,6 +281,7 @@ def run_checks(base: str, report: Report) -> None:
             for p in (
                 "/api/auth/logout",
                 "/api/auth/verify",
+                "/api/me/kill",  # the kill switch needs a session signed in as the follower
                 # the strategy designer's routes refuse a body without a JSON content type, whatever the bind
                 "/api/strategy/validate",
                 "/api/backtests/run",

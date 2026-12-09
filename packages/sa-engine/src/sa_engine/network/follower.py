@@ -21,6 +21,7 @@ Checks, in order, for each signal (relayed or read from a file, SEP-3.29):
    provider's spend cap and the minimum and maximum balance (SEP-14.1); one that does not is refused the same
    way, and the ledger names the limit.
 10. no entry opens for a provider paused after execution errors in a row (SEP-14.3) until `sa resume`.
+11. nothing at all is sent once the kill switch is on (SEP-14.4): the bot cancels its open orders and stops.
 
 A rejected signal is never executed. Everything, accepted or not, is in the ledger with its receive time.
 """
@@ -70,6 +71,7 @@ from websockets.exceptions import WebSocketException
 from sa_engine.intent import OrderIntent
 from sa_engine.network.executor import Execution, Executor
 from sa_engine.network.guard import EntryGuard
+from sa_engine.network.kill import KillSwitch
 from sa_engine.network.ledger import Ledger, LedgerRow
 from sa_engine.network.limits import Account, DailyLoss, ErrorBreaker, SpendBook
 from sa_engine.sizing import uses_capital_basis
@@ -109,6 +111,7 @@ class FollowerBot:
         spend: SpendBook | None = None,
         daily: DailyLoss | None = None,
         breaker: ErrorBreaker | None = None,
+        kill: KillSwitch | None = None,
         verifiers: Mapping[str, Anchor] | None = None,
         rules: Mapping[str, ProviderRuleSet] | None = None,
         allocation: PowerAllocation | None = None,
@@ -134,6 +137,8 @@ class FollowerBot:
         self.spend = spend or SpendBook({})  # no limits unless the follower set some (SEP-14.1)
         self.daily = daily or DailyLoss()  # off unless the follower set a limit (SEP-14.2)
         self.breaker = breaker or ErrorBreaker()  # in memory unless `sa follow` gives it a file (SEP-14.3)
+        self.kill = kill  # `sa follow` always gives one (SEP-14.4)
+        self.killed: str | None = None  # what the kill did, once it has happened
         self.verifiers: Mapping[str, Anchor] = verifiers or {}
         self.rules: dict[str, ProviderRuleSet] = dict(rules or {})
         self.allocation, self.clock = allocation, clock
@@ -223,6 +228,29 @@ class FollowerBot:
                 row = self.ledger.get(ex.ref)
                 if row is not None:
                     self._count(row.provider, ex)
+            if self._kill_on():
+                await self._on_kill()
+                stop.set()
+
+    def _kill_on(self) -> bool:
+        if self.kill is None:
+            return False
+        try:
+            return self.kill.state() is not None
+        except ValueError:
+            return True  # a damaged switch file stops following, as an intact one would
+
+    async def _on_kill(self) -> None:
+        assert self.kill is not None
+        try:
+            state = self.kill.state()
+        except ValueError:
+            state = None
+        report = await self.executor.kill(state.cancel_disaster_stop if state else False)
+        self.killed = report.text()
+        log.warning("kill switch: %s; following stopped", self.killed)
+        with contextlib.suppress(ValueError):
+            self.kill.handled(self.killed, int(self.clock() * 1000))
 
     async def _publish_allocation(self, relay: RelayClient) -> None:
         alloc = self.allocation
@@ -536,7 +564,11 @@ class FollowerBot:
         )  # fmt: skip
         now_ms = int(self.clock() * 1000)
         account = self.executor.account(now_ms)  # before the order: an entry's cost is a share of this equity
-        refusal = await self._entry_refusal(provider, signal, intent, now_ms, account)
+        refusal = (
+            "kill switch: following is stopped"
+            if self._kill_on()
+            else await self._entry_refusal(provider, signal, intent, now_ms, account)
+        )
         if refusal is not None:
             self.ledger.set_execution(Execution(ev.id, False, reason=refusal, ts_ms=now_ms))  # never queued (SEP-14.7)
         else:
@@ -635,4 +667,5 @@ class FollowerBot:
             "account": self.executor.snapshot(int(self.clock() * 1000)),
             "daily_loss": self.daily.status() if self.daily.active else None,
             "paused": self.breaker.status(),
+            "killed": self.killed,
         }

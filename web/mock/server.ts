@@ -1,10 +1,12 @@
 import { createAuth } from "./auth";
 import { createDesignerMock } from "./designer";
+import { createKill } from "./kill";
 import { route } from "./routes";
 
 const port = Number(process.env.MOCK_PORT ?? 8787);
 const origin = `http://127.0.0.1:${port}`;
 const designer = createDesignerMock();
+const kill = createKill(() => Date.now());
 const auth = createAuth({
   now: () => new Date(),
   random: () => crypto.randomUUID().replaceAll("-", ""),
@@ -31,6 +33,17 @@ Bun.serve({
       if (reply.setCookie) headers.set("set-cookie", reply.setCookie);
       return Response.json(reply.body, { status: reply.status, headers });
     }
+    if (url.pathname === "/api/me/kill" && (req.method === "GET" || req.method === "POST")) {
+      if (req.method === "GET") return Response.json(kill.status());
+      let body: unknown = null;
+      try {
+        body = await req.json();
+      } catch {
+        // validated by the handler
+      }
+      const reply = kill.post(body, auth.sessionAddress(cookie));
+      return Response.json(reply.body, { status: reply.status });
+    }
     if (
       url.pathname === "/api/strategy/validate" ||
       url.pathname === "/api/backtests/run" ||
@@ -54,7 +67,7 @@ Bun.serve({
       return Response.json(
         {
           error:
-            "read-only API: only GET is supported (plus POST /api/auth/*, /api/strategy/validate, /api/backtests/run)",
+            "read-only API: only GET is supported (plus POST /api/auth/*, /api/me/kill, /api/strategy/validate, /api/backtests/run)",
         },
         { status: 405 },
       );

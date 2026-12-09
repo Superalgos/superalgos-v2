@@ -15,6 +15,7 @@ the Binance spot testnet (its constructor refuses any other environment or endpo
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ from sa_engine.network.replay import PriceFeed
 from sa_engine.sizing import size_intent, uses_capital_basis
 
 DEFAULT_FEE_RATE = Decimal("0.001")
+KILL_TIMEOUT_S = 10.0  # how long a kill waits for the exchange to confirm its cancels
 
 
 def _text(value: Decimal) -> str:
@@ -50,6 +52,21 @@ class Execution:
     error: bool = False  # the exchange refused it, the executor failed, or an exit had nothing it matched (SEP-14.3)
 
 
+@dataclass(frozen=True)
+class KillReport:
+    """What a kill did (SEP-14.4)."""
+
+    cancelled: int  # cancels asked for
+    disaster_stop: str  # kept, cancelled or none
+    settled: bool  # every cancel confirmed within KILL_TIMEOUT_S
+
+    def text(self) -> str:
+        confirmed = (
+            "confirmed" if self.settled else f"NOT all confirmed within {KILL_TIMEOUT_S:g} s: check the exchange"
+        )
+        return f"cancelled {self.cancelled} open order(s) ({confirmed}); disaster stop: {self.disaster_stop}"
+
+
 class Executor(Protocol):
     """Anything that turns a verified signal into an order: simulated, paper, or on the Binance testnet."""
 
@@ -58,6 +75,10 @@ class Executor(Protocol):
     def snapshot(self, now_ms: int) -> dict[str, Any]: ...
     def account(self, now_ms: int) -> Account | None:
         """Equity, free cash and position value now; None while the account is not known (SEP-14.1)."""
+        ...
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        """Cancel every open order and stop (SEP-14.4); the disaster stop only with ``cancel_disaster_stop``."""
         ...
 
 
@@ -201,6 +222,10 @@ class SimulatedPaperExecutor:
         self.fills.append(done)
         return done
 
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        cancelled, self.working = len(self.working), []
+        return KillReport(cancelled, "none", True)  # this account rests no disaster stop
+
     async def poll(self, now_ms: int) -> list[Execution]:
         """Fill working limit/stop orders that the price has reached since the last poll."""
         out: list[Execution] = []
@@ -223,6 +248,20 @@ class SimulatedPaperExecutor:
                 res = self._fill(w.ref, w.intent, w.qty, trig, now_ms, self.equity(now_ms), self.feed.price_at(now_ms))
                 out.append(res)
         return out
+
+
+async def _kill_node(inner: Any, cancel_disaster_stop: bool) -> KillReport:
+    """Ask the node's strategy to cancel (in the node loop), wait for the exchange, then stop the node."""
+    strategy = inner.strategy
+    done: list[tuple[int, str]] = []
+    try:
+        inner.session.call_soon(lambda: done.append(strategy.kill(cancel_disaster_stop=cancel_disaster_stop)))
+    except RuntimeError:  # the node never started: nothing can be working
+        return KillReport(0, "none", True)
+    settled = await asyncio.to_thread(strategy.kill_settled.wait, KILL_TIMEOUT_S)
+    inner.session.stop()
+    cancelled, disaster = done[0] if done else (0, "none")
+    return KillReport(cancelled, disaster, settled)
 
 
 class NautilusPaperExecutor:
@@ -248,6 +287,9 @@ class NautilusPaperExecutor:
     def account(self, now_ms: int) -> Account | None:
         view: Account | None = self.inner.account_view
         return view
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        return await _kill_node(self.inner, cancel_disaster_stop)
 
 
 class NautilusTestnetExecutor:
@@ -286,3 +328,6 @@ class NautilusTestnetExecutor:
     def account(self, now_ms: int) -> Account | None:
         view: Account | None = self.inner.account_view
         return view
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        return await _kill_node(self.inner, cancel_disaster_stop)

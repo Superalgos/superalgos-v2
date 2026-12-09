@@ -7,6 +7,7 @@ import type {
   DevSignal,
   FollowerSignal,
   IndicatorResponse,
+  KillStatus,
   MarketSymbol,
   Me,
   Network,
@@ -116,6 +117,10 @@ export const api = {
   devReleases: (pk: string, limit = 50) =>
     getJson<DevSignal[]>(`/api/dev/providers/${encodeURIComponent(pk)}/releases?limit=${limit}`),
   mySignals: (limit = 50) => getJson<FollowerSignal[]>(`/api/me/signals?limit=${limit}`),
+  killStatus: () => getJson<KillStatus>("/api/me/kill"),
+  /** Turn the kill switch on; `cancelDisasterStop` is always stated. Turning it off is `sa kill --clear` only. */
+  kill: (cancelDisasterStop: boolean) =>
+    postJson<KillStatus>("/api/me/kill", { cancel_disaster_stop: cancelDisasterStop }),
   backtests: () => getJson<Backtest[]>("/api/backtests"),
   backtest: (id: string) => getJson<Backtest>(`/api/backtests/${encodeURIComponent(id)}`),
   me: () => getJson<Me>("/api/me"),

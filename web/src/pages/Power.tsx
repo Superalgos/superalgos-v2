@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { KillSwitch } from "../components/KillSwitch";
 import { MySignals } from "../components/MySignals";
 import { PowerBar } from "../components/PowerBar";
 import { Show } from "../components/Remote";
@@ -53,6 +54,7 @@ export function PowerPage() {
                       {err}
                     </p>
                   )}
+                  <KillSwitch signedIn={m.signed_in} />
                   <h2>Allocation</h2>
                   <PowerBar segments={splitPower(m, ps)} />
                   <h2>Tier with each backed provider</h2>

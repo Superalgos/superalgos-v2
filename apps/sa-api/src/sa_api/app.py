@@ -99,7 +99,7 @@ def create_app(
     app = FastAPI(
         title="Superalgos v2 dashboard API",
         version="0.1.0",
-        description="Read-only: every number is recomputed from signed history. The only POST routes are /api/auth/* (Sign-In with Ethereum), POST /api/strategy/validate (pure) and POST /api/backtests/run (loopback only); none holds a key or publishes anything.",
+        description="Read-only: every number is recomputed from signed history. The only POST routes are /api/auth/* (Sign-In with Ethereum), POST /api/me/kill (the follower's kill switch, signed in as the follower), POST /api/strategy/validate (pure) and POST /api/backtests/run (loopback only); none holds a key or publishes anything.",
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
         redoc_url=None,
@@ -304,6 +304,35 @@ def create_app(
             res = JSONResponse({})
         res.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
         return res
+
+    # ---------------------------------------------------------------- kill switch (SEP-14.4)
+
+    def own_follower(request: Request, *, signed_in: bool) -> None:
+        """The caller may act for this API's follower: a session for another address never may; ``signed_in``
+        also refuses a caller with no session (a state-changing route never answers 2xx unauthenticated)."""
+        session = siwe.session(request.cookies.get(SESSION_COOKIE))
+        if session is None:
+            if signed_in:
+                raise SiweError(401, "no valid session; sign in first (POST /api/auth/nonce)")
+            return
+        _, address = svc.follower()
+        if session.address.lower() != address.lower():
+            raise SiweError(
+                403,
+                f"signed in as {session.address}, but this follower is {address}; sign in with the follower's wallet",
+            )
+
+    @app.get("/api/me/kill", response_model=m.KillStatus)
+    async def kill_status(request: Request) -> m.KillStatus:
+        own_follower(request, signed_in=False)
+        return svc.kill_status()
+
+    @app.post("/api/me/kill", response_model=m.KillStatus)
+    async def kill(request: Request) -> m.KillStatus:
+        """Turn the kill switch on. Turning it off is `sa kill --clear` at the follower's machine only."""
+        own_follower(request, signed_in=True)
+        req = await body(request, m.KillRequest)
+        return svc.kill(req.cancel_disaster_stop)
 
     # ---------------------------------------------------------------- strategy designer (F4)
 

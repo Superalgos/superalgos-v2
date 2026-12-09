@@ -182,6 +182,16 @@ export interface Me {
   allocations: { governance_bps: number; providers: Record<string, number> };
 }
 
+/** The follower's kill switch (`/api/me/kill`). Off: every other field is null or false. */
+export interface KillStatus {
+  on: boolean;
+  at_ms: number | null; // when it was set
+  by: string | null; // where it was set: "cli" or "dashboard"
+  cancel_disaster_stop: boolean; // the kill cancels the disaster stop too
+  handled_ms: number | null; // when the running follower acted on it; null until then
+  outcome: string | null; // what that follower did (or what is wrong with a damaged switch file)
+}
+
 export interface ChainBalance {
   chain: string;
   balance: number;

@@ -121,7 +121,7 @@ NautilusTrader (LGPL-3.0, unmodified dependency) runs both backtest and paper tr
 - **Keys:** stored encrypted at rest (SEP-1.11).
 - **Crypto libraries, no hand-written primitives:** `coincurve` (libsecp256k1) for BIP-340 and ECDH, `eth-account` for EIP-191, `pycryptodome` for ChaCha20, `hmac`/`hashlib` from the standard library for HKDF and scrypt, `asn1crypto` + `cryptography` for RFC 3161. NIP-44 v2 follows the spec (conversation key = HKDF-extract PRK; message keys = HKDF-expand with the nonce as info) and is checked against the official vectors (paulmillr/nip44) in Python and against go-nostr's `nip44` in the relay tests.
 - **Server:** no server ever receives an exchange secret or wallet private key (SEP-1.13). Every wire content schema is closed, in the relay (Go: unknown JSON keys are refused, `invalid: ... unknown field "api_secret"`) and in sa-core (pydantic `extra="forbid"`): a signal, commitment, allocation, rule set or delegation carrying an extra field is rejected, never stored. The relay's EVM signing helpers exist only in `internal/evmsig/evmsigtest`, imported by tests; the shipped binary only verifies signatures.
-- **API:** bound to localhost by default; GET only except `/api/auth/*`, whose state-changing routes require a valid signature or session (SEP-1.8, SEP-2.1, SEP-2.2), `POST /api/strategy/validate` (pure) and `POST /api/backtests/run` (refused unless the API is bound to loopback; see "Dashboard API").
+- **API:** bound to localhost by default; GET only except `/api/auth/*`, whose state-changing routes require a valid signature or session (SEP-1.8, SEP-2.1, SEP-2.2), `POST /api/me/kill` (the follower's kill switch, only for a session signed in as the follower, SEP-14.4), `POST /api/strategy/validate` (pure) and `POST /api/backtests/run` (refused unless the API is bound to loopback; see "Dashboard API").
 - **Key files from disk are untrusted:** scrypt cost parameters are bounded on load (`n` within 2^10..2^20, `n*r` at most 2^21, `n*r*p` at most 2^22), so a crafted key file cannot make `sa` allocate gigabytes or burn CPU.
 - **Sign-in is rate limited:** `POST /api/auth/nonce` allows 30 requests per client IP per minute (`nonce_rate_per_min`), so one client cannot fill the shared pending-nonce pool. Behind a reverse proxy start `sa-api` with `--proxy-headers` (and `--forwarded-allow-ips`): without it every user shares the proxy's IP and the session cookie is `Secure` only if `siwe_uri` is https (the app sees plain http). Never enable it when clients can reach the API directly.
 - **No dynamic code:** no `eval`/`exec`/`new Function` anywhere (SEP-1.9).
@@ -154,7 +154,7 @@ The TypeScript types in `web/src/api/types.ts` and the mock in `web/mock/` are t
 - `/api/network` adds `time_scale` (the relay's, 1 live and `1/speed` in a replay); `release[]` items add `observed` (true when `at_ms` is a follower's real receipt time); `/api/me` adds `signed_in`.
 - `GET /api/providers/{pubkey}` returns a single provider in the same shape as the list items.
 
-Endpoints (GET only except the three `/api/auth/*` routes and the two strategy-designer routes below, which are **the only non-GET routes**; any other write verb answers 405, SEP-1.8; the API holds no key and publishes nothing):
+Endpoints (GET only except the three `/api/auth/*` routes, the kill switch and the two strategy-designer routes below, which are **the only non-GET routes**; any other write verb answers 405, SEP-1.8; the API holds no key and publishes nothing):
 
 | Endpoint | Real data behind it |
 |---|---|
@@ -175,6 +175,15 @@ Endpoints (GET only except the three `/api/auth/*` routes and the two strategy-d
 | `POST /api/auth/verify` | `{message, signature}` -> `{address}` + cookie | `signature` is the EIP-191 `personal_sign` result (0x + 130 hex). The nonce is consumed first (a replay, or a retry after a failure, needs a new nonce); then the message must be unexpired, name this server's domain (`siwe_domain`, else the Host header), equal the message issued for that nonce, and the signature must recover the address in it. 400 malformed body, message or signature; 401 unknown/used nonce, expired, wrong domain, altered message, signature by another key |
 | `POST /api/auth/logout` | `{}` -> `{}`, clears the cookie | needs a valid session (401 otherwise): a state-changing route never answers 2xx unauthenticated |
 
+**Kill switch (SEP-14.4)**, one non-GET route. It writes `<me_home>/follower/kill.json`, the same file `sa kill` writes, which the running follower reads at its next poll.
+
+| Route | Body -> answer | Rules |
+|---|---|---|
+| `GET /api/me/kill` | -> `{on, at_ms, by, cancel_disaster_stop, handled_ms, outcome}` | Off: every other field null or false. `handled_ms` and `outcome` are what the running follower did; a damaged file reads as on, `outcome` saying what is wrong. 403 for a session of another address; without a session it shows the configured follower, like `/api/me/signals` |
+| `POST /api/me/kill` | `{cancel_disaster_stop: true\|false}` -> the status above | **Needs a session signed in as the follower** (`identity.json` in `me_home`): 401 with none, 403 for another address, 404 with no `me_home`. The choice must be a JSON boolean (400 otherwise, and for any other field); JSON only (415). There is no route that turns it off: `sa kill --clear` at the follower's machine does |
+
+Why this one is allowed next to a "read-only" API: it can only stop trading, never start it, move funds or reach a key, and only the follower's own wallet can set it.
+
 **Strategy designer routes (F4)**, the only other non-GET routes. Both take and return JSON only (415 otherwise, 413 over 256 KiB) and count against `market_rate_per_min` per client IP.
 
 | Route | Body -> answer | Rules |
@@ -184,7 +193,7 @@ Endpoints (GET only except the three `/api/auth/*` routes and the two strategy-d
 
 Why these are allowed next to a "read-only" API: `validate` is a pure function of its body (no key, no state, no I/O). `run` changes nothing the network trusts: it writes a backtest report into the user's own `backtests_dir`, never a key, signal or network event, and it only answers a user at the machine itself (loopback bind, no proxy, loopback Host and Origin), so a deployment on a public address or behind a proxy never offers it. It can burn CPU and disk, hence one job, a wall-clock limit, a window limit and a body limit. The demo containers bind `0.0.0.0` inside the container and so answer 403 here by design.
 
-Tests: `apps/sa-api/tests/test_f4_designer.py` (shape and purity of validate; every 403 reason; request validation; a real job end to end whose report equals a direct run; busy, timeout, failure; the route table has no other write verb) and `apps/sa-api/tests/test_siwe.py` (round trip with a throwaway key, replay, expiry, wrong domain, tampered signature and message with Hypothesis, cookie flags, `/api/me` follows the session) and `test_api.py::test_only_the_sign_in_routes_change_state_...` (the route table has no write verb besides these five).
+Tests: `apps/sa-api/tests/test_f4_designer.py` (shape and purity of validate; every 403 reason; request validation; a real job end to end whose report equals a direct run; busy, timeout, failure; the route table has no other write verb) and `apps/sa-api/tests/test_siwe.py` (round trip with a throwaway key, replay, expiry, wrong domain, tampered signature and message with Hypothesis, cookie flags, `/api/me` follows the session) and `test_api.py::test_only_the_sign_in_routes_change_state_...` (the route table has no write verb besides these six), and `apps/sa-api/tests/test_kill_api.py` (the kill switch).
 
 Configuration is one JSON file (`ApiConfig` in `apps/sa-api/src/sa_api/config.py`) and a few flags; `--web-dist` serves the built dashboard at `/`, so the whole UI runs from one port. The API reads the relay as an anonymous, zero-power client: it sees a signal when the slowest public tier does, and never reads a private signal. Seam additions this needed, all backwards compatible: `sa_core.trackrecord.TrackRecord.series` (equity curve and trades, not part of the report bytes), `BundleCheck.signature_failures`, `sa_core.tsa_lab` (the local TSA farm, moved from test code), a `lab` flag and loopback exemption for the TSA minimum gap, and `sa backtest -o`.
 

@@ -18,7 +18,7 @@ from sa_core.signals import build_signal_event
 from sa_core.trackrecord import Candle
 
 from sa_engine.intent import OrderIntent
-from sa_engine.network.executor import Execution, SimulatedPaperExecutor
+from sa_engine.network.executor import Execution, KillReport, SimulatedPaperExecutor
 from sa_engine.network.follower import FollowerBot
 from sa_engine.network.ledger import Ledger
 from sa_engine.network.limits import Account, ProviderLimits, SpendBook
@@ -279,6 +279,9 @@ class Unplaced:
 
     def account(self, now_ms: int) -> Account:
         return FLAT
+
+    async def kill(self, cancel_disaster_stop: bool) -> KillReport:
+        return KillReport(0, "none", True)
 
 
 async def test_an_entry_the_executor_did_not_place_spends_nothing(tmp_path: Path) -> None:
