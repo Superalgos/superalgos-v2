@@ -22,16 +22,18 @@ from sa_engine.network.replay import ReplaySpec
 
 
 def candles(spec: ReplaySpec) -> list[Candle]:
-    t0 = int(time.time() * 1000) - 60_000
+    """Flat 1m candles on the market clock, from a day before the replay starts (the entry guard's bars, SEP-14.6)
+    to ten minutes into it. The spec runs at speed 1 from now, so now is the replay's start."""
+    start = spec.clock.hist0_ms
     return [
         Candle(
-            open_time_ms=t0 + i * 1000,
+            open_time_ms=t,
             open=Decimal(50_000),
             high=Decimal(50_100),
             low=Decimal(49_900),
             close=Decimal(50_000),
         )
-        for i in range(600)
+        for t in range(start - 86_400_000, start + 600_000, 60_000)
     ]
 
 
@@ -45,7 +47,7 @@ def spec_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         speed=1,
         wall0_ms=int(time.time() * 1000),
     ).save(path)
-    monkeypatch.setattr(cmd_follow, "load_replay_candles", lambda spec, **kw: candles(spec))
+    monkeypatch.setattr(cmd_follow, "load_replay_history", lambda spec, **kw: candles(spec))
     return path
 
 

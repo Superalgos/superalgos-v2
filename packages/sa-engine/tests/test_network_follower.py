@@ -62,7 +62,8 @@ def follower(
     return FollowerBot(
         device=me.device, delegation=me.delegation, relay_url=relay_url, providers=[provider.pubkey],
         executor=SimulatedPaperExecutor("BINANCE:BTCUSDT", 10_000.0, flat_feed(50_000.0, t_ms - 1000)),
-        ledger=Ledger(tmp / "ledger.sqlite"), verifiers=verifiers, rules=rule_map, clock=lambda: clock_s, reorder_wait_s=reorder_wait_s, **kw,
+        ledger=Ledger(tmp / "ledger.sqlite"), verifiers=verifiers, rules=rule_map, clock=lambda: clock_s, reorder_wait_s=reorder_wait_s,
+        **{"guard": None, **kw},
     )  # fmt: skip
 
 
@@ -618,7 +619,7 @@ def test_constructor_rejects_a_delegation_for_another_key(tmp_path: Path) -> Non
         FollowerBot(
             device=me.device, delegation=sign_delegation(other, p.pubkey, 4_000_000_000), relay_url="ws://x",
             providers=[p.pubkey], executor=SimulatedPaperExecutor("BINANCE:BTCUSDT", 1.0, flat_feed()),
-            ledger=Ledger(tmp_path / "l.sqlite"),
+            ledger=Ledger(tmp_path / "l.sqlite"), guard=None,
         )  # fmt: skip
 
 

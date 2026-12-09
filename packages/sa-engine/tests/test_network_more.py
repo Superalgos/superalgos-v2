@@ -95,6 +95,23 @@ def test_replay_tail_falls_back_to_the_window_when_the_archive_stops(
     assert calls == [date(2025, 1, 8), date(2025, 1, 2)]
 
 
+def test_replay_history_reaches_back_for_the_entry_guard_when_the_archive_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = replay.ReplaySpec(instrument="BTCUSDT", start="2025-01-01", end="2025-01-02", speed=3600, wall0_ms=10**12)
+    spans: list[tuple[date, date]] = []
+
+    def fake_load(symbol: str, start: date, end: date, **kw: object) -> list[object]:
+        spans.append((start, end))
+        if start < date(2025, 1, 1):
+            raise DataError("no such month")
+        return []
+
+    monkeypatch.setattr(replay, "load_candles", fake_load)
+    assert replay.load_replay_history(spec, data_dir=tmp_path, lead_days=2) == []
+    assert spans == [(date(2024, 12, 30), date(2025, 1, 8)), (date(2025, 1, 1), date(2025, 1, 8))]
+
+
 # ---------------------------------------------------------------- relay querier
 
 
